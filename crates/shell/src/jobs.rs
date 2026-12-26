@@ -53,7 +53,8 @@ pub enum Msg {
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
-    Github(Vec<(Date, u8, u32)>),
+    /// Whose calendar, the calendar, and whether private repositories are in it.
+    Github(String, Vec<(Date, u8, u32)>, bool),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -337,15 +338,59 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
 fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
-pub fn github(link: &Link, user: &str) {
+/// The calendar of whoever is signed in to `gh`, private repositories included, if that is `user`.
+fn github_whole(user: &str) -> Option<Vec<(Date, u8, u32)>> {
+    let ask = |query: &str, vars: &[(&str, &str)]| {
+        let mut args = vec!["graphql".to_string(), "-f".into(), format!("query={query}")];
+        args.extend(vars.iter().flat_map(|(k, v)| ["-f".to_string(), format!("{k}={v}")]));
+        let args: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
+        Some(String::from_utf8_lossy(&crate::update::gh(&args)?).into_owned())
+    };
+    let mut v = feeds::viewer(&ask(feeds::VIEWER, &[])?)?;
+    if !v.login.eq_ignore_ascii_case(user) {
+        return None;
+    }
+    if v.whole {
+        return Some(v.days);
+    }
+    let first = v.days.first()?.0;
+    let since = format!("{:04}-{:02}-{:02}T00:00:00Z", first.y, first.m, first.d);
+    let base = [("id", v.id.as_str()), ("since", since.as_str())];
+    let (mut at, mut more) = feeds::commits(&ask(feeds::COMMITS, &base)?)?;
+    // A repository with more commits than this in a year is written by a machine.
+    for _ in 0..200 {
+        let Some((repo, after)) = more.pop() else { break };
+        let (a, m) = feeds::commits(&ask(feeds::MORE_COMMITS, &[base[0], base[1], ("repo", &repo), ("after", &after)])?)?;
+        at.extend(a);
+        more.extend(m);
+    }
+    let on: Vec<Date> = at.into_iter().map(|t| Date::of(to_local(t))).collect();
+    feeds::add_commits(&mut v.days, &on);
+    Some(v.days)
+}
+/// `shown`: what is there already, and whether private repositories are in it.
+pub fn github(link: &Link, cfg: &smooth_core::config::Feeds, shown: Option<bool>) {
+    let (user, private) = (cfg.github.clone(), cfg.github_private);
     if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return;
     }
     let url = format!("https://github.com/users/{user}/contributions");
     let link = link.clone();
     thread("github", move || {
-        if let Ok(t) = os::web::get(&url) {
-            link.send(Msg::Github(feeds::contributions(&t)));
+        let public = || {
+            if let Ok(t) = os::web::get(&url) {
+                link.send(Msg::Github(user.clone(), feeds::contributions(&t), false));
+            }
+        };
+        // Going through the private repositories takes a while, so there is something to see before.
+        if shown.is_none() {
+            public();
+        }
+        match private.then(|| github_whole(&user)).flatten() {
+            Some(days) => link.send(Msg::Github(user.clone(), days, true)),
+            // Better the whole count of an hour ago than half of today's.
+            None if shown == Some(false) => public(),
+            None => {}
         }
     });
 }

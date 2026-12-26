@@ -122,6 +122,77 @@ pub fn contributions(html: &str) -> Vec<(Date, u8, u32)> {
     out
 }
 
+/// What `gh` says about whoever is signed in there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Viewer {
+    pub login: String,
+    pub id: String,
+    pub days: Vec<(Date, u8, u32)>,
+    /// The days already have private work in them.
+    pub whole: bool,
+}
+pub const VIEWER: &str = "query{viewer{login id contributionsCollection{restrictedContributionsCount commitContributionsByRepository(maxRepositories:100){repository{isPrivate}} contributionCalendar{weeks{contributionDays{date contributionCount contributionLevel}}}}}}";
+
+pub fn viewer(json: &str) -> Option<Viewer> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let v = v.pointer("/data/viewer")?;
+    let c = v.get("contributionsCollection")?;
+    let level = |s: &str| ["NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE"].iter().position(|l| *l == s).unwrap_or(0) as u8;
+    let weeks = c.pointer("/contributionCalendar/weeks")?.as_array()?;
+    let mut days: Vec<_> = weeks
+        .iter()
+        .filter_map(|w| w.get("contributionDays")?.as_array())
+        .flatten()
+        .filter_map(|d| Some((Date::parse(d.get("date")?.as_str()?)?, level(d.get("contributionLevel")?.as_str()?), d.get("contributionCount")?.as_u64()? as u32)))
+        .collect();
+    days.sort();
+    // GitHub keeps silent about private work when the token may not know the user, though the same token can read the repositories.
+    let private = c.get("commitContributionsByRepository").and_then(Value::as_array).into_iter().flatten().any(|r| r.pointer("/repository/isPrivate").and_then(Value::as_bool) == Some(true));
+    let whole = private || c.get("restrictedContributionsCount").and_then(Value::as_u64).unwrap_or(0) > 0;
+    Some(Viewer { login: v.get("login")?.as_str()?.into(), id: v.get("id")?.as_str()?.into(), days, whole })
+}
+
+/// Asks for commits of one author since a moment, in every private repository or, page by page, in one.
+/// Like GitHub itself it counts what is on the main branch, and nothing in forks.
+pub const COMMITS: &str = "query($id:ID!,$since:GitTimestamp!){viewer{repositories(first:100,isFork:false,privacy:PRIVATE,affiliations:[OWNER,COLLABORATOR,ORGANIZATION_MEMBER],ownerAffiliations:[OWNER,COLLABORATOR,ORGANIZATION_MEMBER],orderBy:{field:PUSHED_AT,direction:DESC}){nodes{id defaultBranchRef{target{...on Commit{history(first:100,author:{id:$id},since:$since){pageInfo{hasNextPage endCursor}nodes{authoredDate}}}}}}}}}";
+pub const MORE_COMMITS: &str = "query($id:ID!,$since:GitTimestamp!,$repo:ID!,$after:String!){node(id:$repo){...on Repository{id defaultBranchRef{target{...on Commit{history(first:100,after:$after,author:{id:$id},since:$since){pageInfo{hasNextPage endCursor}nodes{authoredDate}}}}}}}}";
+
+/// A repository, and the place in it to go on from.
+pub type More = (String, String);
+
+/// The moments of the commits in an answer, and where there are more.
+pub fn commits(json: &str) -> Option<(Vec<i64>, Vec<More>)> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let one = v.pointer("/data/node").filter(|n| n.is_object()).map(std::slice::from_ref);
+    let repos = one.or_else(|| v.pointer("/data/viewer/repositories/nodes")?.as_array().map(|a| &a[..]))?;
+    let (mut at, mut more) = (vec![], vec![]);
+    for r in repos {
+        // One without a single commit has no branch.
+        let Some(h) = r.pointer("/defaultBranchRef/target/history") else { continue };
+        at.extend(h.get("nodes").and_then(Value::as_array).into_iter().flatten().filter_map(|c| crate::usage::moment(c.get("authoredDate")?)));
+        if h.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool) == Some(true) {
+            more.push((r.get("id")?.as_str()?.into(), h.pointer("/pageInfo/endCursor")?.as_str()?.into()));
+        }
+    }
+    Some((at, more))
+}
+
+/// Put more commits into a calendar. The shades are quarters of the best day, as on GitHub.
+pub fn add_commits(days: &mut [(Date, u8, u32)], on: &[Date]) {
+    if on.is_empty() {
+        return;
+    }
+    for d in on {
+        if let Ok(i) = days.binary_search_by_key(d, |x| x.0) {
+            days[i].2 += 1;
+        }
+    }
+    let best = days.iter().map(|d| d.2).max().unwrap_or(0).max(1);
+    for d in days {
+        d.1 = (d.2 * 4).div_ceil(best) as u8;
+    }
+}
+
 /// `"key" "value"` pairs anywhere in a Valve KeyValues file.
 pub fn vdf<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
     text.lines()
@@ -163,6 +234,31 @@ mod tests {
         let h = r#"<td data-date="2026-12-24" id="d-0-1" data-level="3" role="x"></td><td data-date="2026-12-23" id="d-0-0" data-level="0"></td>
           <tool-tip id="t1" for="d-0-1" x>13 contributions on December 24th.</tool-tip><tool-tip for="d-0-0">No contributions on December 23rd.</tool-tip>"#;
         assert_eq!(contributions(h), [(Date::new(2026, 12, 23), 0, 0), (Date::new(2026, 12, 24), 3, 13)]);
+    }
+    #[test]
+    fn private_commits_are_added_once() {
+        let json = |private: bool| {
+            format!(
+                r#"{{"data":{{"viewer":{{"login":"ada","id":"U1","contributionsCollection":{{"restrictedContributionsCount":0,"commitContributionsByRepository":[{{"repository":{{"isPrivate":{private}}}}}],
+                "contributionCalendar":{{"weeks":[{{"contributionDays":[{{"date":"2026-12-23","contributionCount":0,"contributionLevel":"NONE"}},{{"date":"2026-12-24","contributionCount":2,"contributionLevel":"FOURTH_QUARTILE"}}]}}]}}}}}}}}}}"#
+            )
+        };
+        assert!(viewer(&json(true)).unwrap().whole && viewer("{}").is_none());
+        let mut v = viewer(&json(false)).unwrap();
+        assert_eq!((v.whole, v.login.as_str(), v.days[1]), (false, "ada", (Date::new(2026, 12, 24), 4, 2)));
+        let (a, b) = (Date::new(2026, 12, 23), Date::new(2026, 12, 24));
+        add_commits(&mut v.days, &[a, b, b, Date::new(2020, 1, 1)]);
+        assert_eq!(v.days, [(a, 1, 1), (b, 4, 4)]);
+    }
+    #[test]
+    fn reads_commits_and_where_there_are_more() {
+        let h = |next: bool| {
+            format!(r#"{{"id":"R1","defaultBranchRef":{{"target":{{"history":{{"pageInfo":{{"hasNextPage":{next},"endCursor":"c"}},"nodes":[{{"authoredDate":"1970-01-02T00:00:00Z"}}]}}}}}}}}"#)
+        };
+        let all = format!(r#"{{"data":{{"viewer":{{"repositories":{{"nodes":[{},{{"id":"R2","defaultBranchRef":null}}]}}}}}}}}"#, h(true));
+        assert_eq!(commits(&all), Some((vec![86400], vec![("R1".into(), "c".into())])));
+        assert_eq!(commits(&format!(r#"{{"data":{{"node":{}}}}}"#, h(false))), Some((vec![86400], vec![])));
+        assert_eq!(commits(r#"{"data":null}"#), None);
     }
     #[test]
     fn reads_steam() {

@@ -435,7 +435,8 @@ fn rows(l: &mut List, p: Page) {
             }
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
             l.section(tr("Accounts"));
-            l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
+            l.field("GitHub", tr("Shows the contributions of this user"), Field::Github, tr("User name"));
+            l.toggle(tr("Count private repositories"), tr("When the GitHub CLI (gh) is signed in as this user"), cfg.feeds.github_private, |c| c.feeds.github_private ^= true);
         }
         Page::Privacy => {
             l.section(tr("What stays here"));

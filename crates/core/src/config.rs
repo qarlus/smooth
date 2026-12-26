@@ -266,6 +266,8 @@ pub struct Games {
 #[serde(default)]
 pub struct Feeds {
     pub github: String,
+    /// Count the commits in private repositories too, when `gh` is signed in as this user.
+    pub github_private: bool,
     pub calendars: Vec<String>,
     pub clipboard: bool,
 }
@@ -370,7 +372,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), github_private: true, calendars: vec![], clipboard: true }
     }
 }
 

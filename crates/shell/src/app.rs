@@ -621,7 +621,8 @@ impl App {
             }
             Tick::Github => {
                 if !self.st.cfg.feeds.github.is_empty() {
-                    jobs::github(&self.link, &self.st.cfg.feeds.github);
+                    let shown = (!self.st.github.is_empty()).then_some(self.st.github_private);
+                    jobs::github(&self.link, &self.st.cfg.feeds, shown);
                     self.after(Tick::Github, 60 * 60_000);
                 }
             }
@@ -1007,8 +1008,10 @@ impl App {
                 st.events = v;
                 self.dirty |= topic::AGENDA;
             }
-            Msg::Github(v) => {
-                st.github = v;
+            // The settings may have changed while it was asked for.
+            Msg::Github(user, _, private) if user != st.cfg.feeds.github || private && !st.cfg.feeds.github_private => {}
+            Msg::Github(_, v, private) => {
+                (st.github, st.github_private) = (v, private);
                 self.dirty |= topic::GITHUB;
             }
             Msg::Limits(accounts, found) => {
@@ -1976,7 +1979,7 @@ impl App {
         if now.general.updates && !was.general.updates {
             self.look_for_update();
         }
-        if was.feeds.github != now.feeds.github {
+        if (&was.feeds.github, was.feeds.github_private) != (&now.feeds.github, now.feeds.github_private) {
             self.st.github.clear();
             self.later(Tick::Github, 0);
         }

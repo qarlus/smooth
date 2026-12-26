@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Unreleased
+
+### New
+
+- GitHub activity counts commits in private repositories when the GitHub CLI is signed in as that user.
+
 ## 0.5.0
 
 ### New
