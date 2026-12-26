@@ -136,6 +136,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "smooth-ctl"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
+ "smooth-core",
+ "smooth-platform",
+]
+
+[[package]]
 name = "smooth-motion"
 version = "0.5.0"
 

@@ -172,6 +172,27 @@ can put a limit on the bar:
 `used` is a percentage unless there is an `of`. `resets_at` is a date or Unix seconds, `minutes` is how long the limit runs; both
 may be left out. For several accounts, give a list of these, or `{"accounts": [...]}`. The file is read again every few minutes.
 
+## From scripts and agents
+
+`smoothctl.exe`, next to `smooth.exe` in the [latest release](https://github.com/fursonek/smooth/releases/latest), talks to the running Smooth. Put it in a folder that is on your `PATH`.
+
+```
+smoothctl todo add "Dentist tomorrow 3pm"     the same as typing it in the home panel
+smoothctl todo done dentist
+smoothctl focus 45m                           and: focus stop
+smoothctl timer 10m
+smoothctl dnd on
+smoothctl say "Build done" "All tests pass"
+smoothctl --json status
+```
+
+`smoothctl help` lists the rest. It ends with 0 when it was done, 1 when it was not, and 2 when Smooth cannot be reached. To teach it to the agents
+of T3 Code, Claude Code or Codex, copy [`skills/smooth`](skills/smooth) to their folder of skills, such as `~/.claude/skills` or `~/.codex/skills`.
+
+A program can also ask directly. Open the named pipe `\\.\pipe\Smooth-` followed by the data folder, with a `-` for every `\` and `:`
+(`\\.\pipe\Smooth-C--Users-me-AppData-Local-Smooth`), write one line with a JSON list of words, `["todo", "add", "Buy milk"]`, and read one line:
+`{"ok": true, "text": "…", "state": {…}}`. Only programs of the same user can write to it, and nothing from the network.
+
 ## Known limits
 
 - Virtual desktops and Win+Tab stay with Windows.
@@ -192,6 +213,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 | [`crates/core`](crates/core) | everything decided without asking Windows; fully unit-tested |
 | [`crates/platform`](crates/platform) | windows, sound, media, notifications, network, taskbar |
 | [`crates/shell`](crates/shell) | the program |
+| [`crates/ctl`](crates/ctl) | `smoothctl`, which talks to it |
 
 [docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
 The film and the banner above are code too: see [`film`](film).

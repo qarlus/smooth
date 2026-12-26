@@ -21,6 +21,7 @@ compose  glass, text, small moving parts     ┘
 core     settings, dates, search, parsers, which button belongs to which window
 platform windows, keys, sound, media, network, notifications, taskbar, tray
 shell    state, views, input, and the loop that ties them together
+ctl      smoothctl: hands its words to the running copy
 ```
 
 `compose` knows nothing about the shell, `platform` draws nothing, and `core` has no Windows in it.
@@ -252,6 +253,17 @@ So two things have to stay as they are, because older versions rely on them: the
 
 GitHub answers “not found” for a repository that is not public. In that case Smooth asks `gh`, GitHub's own command line tool, if it is installed;
 it signs in by itself, and Smooth never sees a token.
+
+## Orders from outside
+
+`smoothctl` sends its words through a named pipe (`platform/pipe.rs`) and prints the answer. A thread sleeps in `ConnectNamedPipe`, so listening costs
+nothing. Each question gets a short thread, which posts it to the loop like any other message and waits for the answer there.
+
+- It is a program of its own because `smooth.exe` has no console: PowerShell would not wait for it, and its output would be lost.
+- The running copy understands the words (`core/remote.rs`), so an old `smoothctl` works with a new Smooth.
+- The name of the pipe contains the data folder, as two copies with different folders are two programs.
+- Windows lets only the same user write to it. Such a program could change `todos.json` anyway, so there is no key.
+- `say` respects focus and do not disturb, and says that it was not shown.
 
 ## Files
 

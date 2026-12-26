@@ -23,6 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    /// Words from `smoothctl`, and where the answer goes.
+    Remote(Vec<String>, Sender<String>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
@@ -306,6 +308,19 @@ pub fn weather(link: &Link, t: &Town) {
     );
     let link = link.clone();
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
+}
+/// Questions of `smoothctl`. The thread sleeps until one comes.
+pub fn remote(link: &Link) {
+    use smooth_core::remote::{answer, pipe, words};
+    let link = link.clone();
+    os::pipe::serve(pipe(&data_dir().to_string_lossy()), move |line| match words(line) {
+        Ok(w) => {
+            let (tx, rx) = channel();
+            link.send(Msg::Remote(w, tx));
+            rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| answer(&Err("busy; it may still be done in a moment".into()), None))
+        }
+        Err(e) => answer(&Err(e), None),
+    });
 }
 pub fn towns(link: &Link, name: &str) {
     let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };

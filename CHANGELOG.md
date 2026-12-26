@@ -11,6 +11,8 @@ those who use Smooth: what they will notice, in plain words.
 - An island for T3 Code shows how many agents wait or work. A click lists the recent threads, another opens one.
 - What is left of API credits: OpenRouter, OpenCode Go, Z.ai, GitHub Copilot, DeepSeek, Kimi Code, Moonshot, Vercel AI Gateway, Synthetic, Poe,
   Venice, Novita, DeepInfra, ElevenLabs, Firecrawl, Tavily and Stability AI. Connect them under Settings → AI limits.
+- `smoothctl.exe`, a second download, lets scripts and agents add to-dos, start focus mode or a timer, switch do not disturb and show a message in
+  the pill.
 
 ## 0.5.0
 

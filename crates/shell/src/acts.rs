@@ -5,12 +5,13 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::date::exact;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
-use smooth_core::{quickadd, Rect};
+use smooth_core::{quickadd, remote, Rect};
 use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 
@@ -138,21 +139,8 @@ impl App {
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),
-            Act::TimerPause => {
-                if let Some(t) = &mut self.st.timer {
-                    match t.paused.take() {
-                        Some(left) => t.ends = Instant::now() + left,
-                        None => t.paused = Some(t.left()),
-                    }
-                }
-                self.cancel(Tick::Second);
-                self.dirty |= topic::TIMER;
-            }
-            Act::TimerStop => {
-                self.st.timer = None;
-                self.cancel(Tick::Second);
-                self.dirty |= topic::TIMER;
-            }
+            Act::TimerPause => self.pause_timer(),
+            Act::TimerStop => self.stop_timer(),
 
             Act::Tab(t) => {
                 self.set_field(None);
@@ -464,10 +452,28 @@ impl App {
             apps::launch(&id, admin);
         });
     }
-    fn timer(&mut self, secs: i64, focus: bool) {
+    fn start_timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
+    }
+    fn pause_timer(&mut self) {
+        if let Some(t) = &mut self.st.timer {
+            match t.paused.take() {
+                Some(left) => t.ends = Instant::now() + left,
+                None => t.paused = Some(t.left()),
+            }
+        }
+        self.cancel(Tick::Second);
+        self.dirty |= topic::TIMER;
+    }
+    fn stop_timer(&mut self) {
+        self.st.timer = None;
+        self.cancel(Tick::Second);
+        self.dirty |= topic::TIMER;
+    }
+    fn timer(&mut self, secs: i64, focus: bool) {
+        self.start_timer(secs, focus);
         if self.panel() == Some(&What::Start) {
             self.close(true);
         }
@@ -500,6 +506,90 @@ impl App {
             return true;
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
+    }
+    /// What `smoothctl` asked for, and the answer to it.
+    pub fn remote(&mut self, words: &[String]) -> String {
+        let r = remote::parse(words).and_then(|c| self.command(c));
+        remote::answer(&r, Some(&self.remote_state()))
+    }
+    fn remote_state(&self) -> remote::State<'_> {
+        let timer = self.st.timer.as_ref().map(|t| remote::Running { left: t.left().as_secs_f64().ceil() as i64, total: t.total, paused: t.paused.is_some(), focus: t.focus });
+        remote::State { timer, do_not_disturb: self.st.cfg.alerts.do_not_disturb, todos: &self.st.todos }
+    }
+    fn command(&mut self, c: remote::Command) -> Result<String, String> {
+        use remote::Command as C;
+        let running = self.remote_state().timer;
+        let instead = running.map_or(String::new(), |t| format!(" (instead of {})", t.text()));
+        Ok(match c {
+            C::Status => self.remote_state().text(),
+            C::Todos => remote::list(&self.st.todos),
+            C::TodoAdd { text, plain } => {
+                let today = self.st.today();
+                let e = if plain { quickadd::Entry { title: text, day: today, minutes: None } } else { quickadd::parse(&text, today).ok_or("that is only a time, not something to do")? };
+                match e.minutes {
+                    None => {
+                        self.st.todos.push(Todo { text: e.title.clone(), done: false, day: e.day });
+                        self.todos_changed();
+                        format!("Added to the list: {}. {}", self.st.todos.len(), e.title)
+                    }
+                    Some(m) => {
+                        self.st.own.push(OwnEvent { title: e.title.clone(), start: e.day.at(m) });
+                        self.events_changed();
+                        format!("Added to the calendar: {}, {} {:02}:{:02}", e.title, remote::day(e.day), m / 60, m % 60)
+                    }
+                }
+            }
+            C::TodoDone(which, done) => {
+                let i = remote::find(&self.st.todos, &which)?;
+                let t = &mut self.st.todos[i];
+                t.done = done;
+                let text = format!("{}: {}", if done { "Done" } else { "Not done" }, t.text);
+                self.todos_changed();
+                text
+            }
+            C::TodoRemove(which) => {
+                let i = remote::find(&self.st.todos, &which)?;
+                let t = self.st.todos.remove(i);
+                self.todos_changed();
+                format!("Removed: {}", t.text)
+            }
+            C::Focus(secs) => {
+                let secs = secs.unwrap_or(self.st.cfg.home.focus_minutes * 60);
+                self.start_timer(secs, true);
+                format!("Focus for {}{instead}", exact(secs))
+            }
+            C::Timer(secs) => {
+                self.start_timer(secs, false);
+                format!("Timer for {}{instead}", exact(secs))
+            }
+            C::FocusStop if !running.is_some_and(|t| t.focus) => "Focus was not on".into(),
+            C::FocusStop => {
+                self.stop_timer();
+                "Focus is off".into()
+            }
+            C::TimerStop if running.is_none() => "No timer was running".into(),
+            C::TimerStop => {
+                self.stop_timer();
+                "Timer stopped".into()
+            }
+            C::Pause(pause) => {
+                let t = running.ok_or("no timer is running")?;
+                if t.paused != pause {
+                    self.pause_timer();
+                }
+                if pause { "Timer paused" } else { "Timer goes on" }.into()
+            }
+            C::Quiet(on) => {
+                self.set(|c| c.alerts.do_not_disturb = on);
+                format!("Do not disturb is {}", if on { "on" } else { "off" })
+            }
+            // Someone who does not want to be disturbed is not.
+            C::Say { .. } if self.quiet() => return Err("not shown: focus or do not disturb is on".into()),
+            C::Say { title, body } => {
+                self.say(&title, &body);
+                "Shown".into()
+            }
+        })
     }
     fn todos_changed(&mut self) {
         self.unsaved.todos = true;
