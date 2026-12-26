@@ -40,6 +40,24 @@ cargo test --workspace
 [The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Every copy of Smooth offers the new version within six hours,
 so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
 
+## This fork
+
+`REPO` in `crates/core/src/release.rs` says where updates come from. In this fork that is the fork itself: a release of the original would
+replace it and take its additions away.
+
+To bring in a release of the original:
+
+```
+git remote add upstream https://github.com/fursonek/smooth     once
+git fetch upstream --no-tags tag v0.5.1
+git merge v0.5.1
+```
+
+Keep `REPO` and the version of the fork, run the checks above, and make a release. Push only the fork's own tag, never those of the original.
+
+A version here has the first two numbers of the original. The last one is (its last number + 1) × 100, plus one for each release of our own: 0.5.0 became
+0.5.100, then 0.5.101; 0.5.1 becomes 0.5.200, and 0.6.0 becomes 0.6.100. So numbers only go up and never mean two different things.
+
 ## Reporting a problem
 
 Say which build of Windows you have (`winver`), how many screens and at what scaling, and whether it also happens with `--try`. If Smooth ended by itself,
