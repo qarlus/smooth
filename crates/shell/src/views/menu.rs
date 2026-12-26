@@ -27,6 +27,17 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
+pub fn sleep_question(st: &State, id: &str) -> String {
+    let name = st.clouds.iter().find(|m| m.id == id).map_or(id, |m| &m.name);
+    tr("Put {} to sleep?").replace("{}", name)
+}
+pub fn new_machine(name: &str) -> String {
+    if name.is_empty() {
+        tr("Create a machine at boxd?").into()
+    } else {
+        tr("Create {} at boxd?").replace("{}", name)
+    }
+}
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
@@ -116,6 +127,39 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             rows
         }
+        Menu::Cloud(id) => {
+            use smooth_core::clouds::State;
+            let Some(m) = st.clouds.iter().find(|m| m.id == *id) else { return vec![] };
+            let tell = |glyph, label, verb| i(glyph, label, Act::Cloud(verb, id.clone()));
+            let mut v = vec![];
+            if m.state != State::Stopped {
+                v.push(i(g::COMPUTER, tr("Open a terminal"), Act::CloudTerminal(id.clone())));
+            }
+            v.extend(m.url.iter().map(|u| i(g::GLOBE, tr("Open its website"), Act::Url(u.clone()))));
+            v.extend(m.url.iter().map(|u| i(g::COPY, tr("Copy the address"), Act::Copy(u.clone()))));
+            // One thing at a time.
+            if !st.cloud_busy.contains(id) {
+                let change = match m.state {
+                    State::Running if m.shared => i(g::MOON, tr("Put to sleep…"), Act::Open(What::Menu(Menu::CloudSleep(id.clone())))),
+                    State::Running => tell(g::MOON, tr("Put to sleep"), "hibernate"),
+                    State::Standby | State::Hibernated => tell(g::PLAY, tr("Wake up"), "wake"),
+                    State::Stopped => tell(g::PLAY, tr("Start it"), "start"),
+                    State::Other(_) => None,
+                };
+                if change.is_some() {
+                    v.extend([None, change]);
+                }
+            }
+            v
+        }
+        Menu::CloudSleep(id) => {
+            let first = Item { glyph: QUESTION, label: sleep_question(st, id), act: Act::None, bad: false };
+            vec![Some(first), None, bad(g::MOON, tr("Put to sleep, others may be using it"), Act::Cloud("hibernate", id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
+        }
+        Menu::CloudNew(name) => {
+            let first = Item { glyph: QUESTION, label: new_machine(name), act: Act::None, bad: false };
+            vec![Some(first), None, i(g::ADD, tr("Create, it costs while it runs"), Act::CloudNew(name.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
+        }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![
@@ -173,5 +217,21 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         ui.p.icon(i.glyph, q.cut_left(16.0), 14.0, if i.bad { c.bad } else { c.dim });
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_core::clouds::{list, Boxd};
+    #[test]
+    fn a_shared_machine_is_not_put_to_sleep_by_one_click() {
+        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        st.hear_boxd(Boxd::Machines(list(r#"[{"name":"ci","region":"fra","status":"running","sharing":"shared"},{"name":"own","region":"fra","status":"running","sharing":"private"}]"#).unwrap()));
+        let sleeps = |m: Menu| items(&st, 0, &m).into_iter().flatten().any(|i| matches!(i.act, Act::Cloud("hibernate", _)));
+        assert!(!sleeps(Menu::Cloud("ci.fra".into())));
+        assert!(sleeps(Menu::CloudSleep("ci.fra".into())));
+        assert!(sleeps(Menu::Cloud("own.fra".into())));
+        assert_eq!(sleep_question(&st, "ci.fra"), "Put ci to sleep?");
     }
 }

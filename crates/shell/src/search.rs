@@ -1,6 +1,8 @@
 //! What typing in Start finds.
 use crate::state::*;
 use crate::ui::g;
+use smooth_core::clouds::{self, Boxd, State as Cloudy};
+use smooth_core::config::Island;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::{calc, quickadd, search};
@@ -121,6 +123,46 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
+    // Computers of the servers island, by name or as `ssh name`.
+    let typed = words.first().is_some_and(|w| w.eq_ignore_ascii_case("ssh")).then(|| words[1..].join(" "));
+    for m in st.machines.iter().filter(|m| m.open()) {
+        let score = match typed.as_deref() {
+            Some("") => Some(900),
+            Some(t) => search::score(t, &m.name).map(|s| s + 1000),
+            None => search::score(q, &m.name),
+        };
+        if let Some(s) = score {
+            let mut h = hit(&m.name, tr("Open a terminal"), IconRef::Glyph(g::COMPUTER), tr("Server"), Act::Terminal(m.name.clone()), s);
+            h.more = vec![(g::COPY, tr("Copy the address"), Act::Copy(m.address.clone()))];
+            v.push(h);
+        }
+    }
+    for m in &st.clouds {
+        let score = match typed.as_deref() {
+            Some("") => Some(890),
+            Some(t) => search::score(t, &m.name).map(|s| s + 990),
+            None => search::score(q, &m.name),
+        };
+        if let Some(s) = score {
+            let act = if m.state == Cloudy::Stopped { Act::Open(What::Menu(Menu::Cloud(m.id.clone()))) } else { Act::CloudTerminal(m.id.clone()) };
+            let mut h = hit(&m.name, crate::views::widgets::cloud_state(&m.state), IconRef::Glyph(g::COMPUTER), "boxd", act, s);
+            h.more = m.url.iter().map(|u| (g::GLOBE, tr("Open its website"), Act::Url(u.clone()))).collect();
+            v.push(h);
+        }
+    }
+    // Only for somebody who is signed in there.
+    if words.len() > 1 && words[0].eq_ignore_ascii_case("boxd") && words[1].eq_ignore_ascii_case("new") && matches!(st.boxd, Some(Boxd::Machines(_))) {
+        let name = words[2..].join(" ");
+        if let Some(n) = if name.is_empty() { Some(name) } else { clouds::new_name(&name) } {
+            v.push(hit(&crate::views::menu::new_machine(&n), "", IconRef::Glyph(g::ADD), "boxd", Act::Open(What::Menu(Menu::CloudNew(n.clone()))), 3000));
+        }
+    }
+    if let Some(t) = typed.filter(|_| st.cfg.bar.order.contains(&Island::Servers)).as_deref().and_then(smooth_core::machines::target) {
+        // One that is not in the list, or somebody else than usual.
+        if t.contains('@') {
+            v.push(hit(&t, tr("Open a terminal"), IconRef::Glyph(g::COMPUTER), tr("Server"), Act::Ssh(t.clone()), 3000));
+        }
+    }
     let commands: [(&'static str, char, Act); 13] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
@@ -224,6 +266,50 @@ mod tests {
         (st.apps[1].id, st.apps[1].place) = ("Notion_x!App".into(), r"C:\Apps\Notion".into());
         assert!([at, "App settings"].iter().all(|t| what(&st, "Notion_x!App").contains(t)));
         assert!(what(&st, r"D:\tool.exe").contains(&at));
+    }
+    #[test]
+    fn a_server_is_one_line_away() {
+        use smooth_core::machines::Machine;
+        let mut st = state();
+        let m = |name: &str, online| Machine { name: name.into(), address: "100.1.1.1".into(), online: Some(online), target: Some(format!("karl@{name}")), ..Default::default() };
+        let opens = |st: &State, q: &str| results(st, q).iter().filter_map(|h| if let Act::Terminal(n) | Act::Ssh(n) = &h.act { Some(n.clone()) } else { None }).collect::<Vec<_>>();
+        assert!(opens(&st, "ssh root@studio").is_empty(), "without the island there is nothing of it");
+        st.cfg.bar.order.push(Island::Servers);
+        st.machines = vec![m("studio", true), m("notary", true), m("attic", false)];
+        assert_eq!(opens(&st, "ssh stu"), ["studio"]);
+        assert_eq!((opens(&st, "ssh").len(), opens(&st, "studio"), opens(&st, "attic").len()), (2, vec!["studio".into()], 0));
+        assert_eq!(opens(&st, "ssh root@10.0.0.7"), ["root@10.0.0.7"]);
+        assert!(opens(&st, "ssh -oProxyCommand=calc@x").is_empty());
+        assert!(matches!(&results(&st, "ssh studio")[0].act, Act::Terminal(n) if n == "studio"));
+    }
+    #[test]
+    fn a_machine_of_boxd_is_never_made_by_accident() {
+        let mut st = state();
+        assert!(results(&st, "boxd new web").iter().all(|h| h.kind != "boxd"), "nobody is signed in");
+        st.hear_boxd(Boxd::Machines(clouds::list(r#"[{"name":"preview","status":"hibernated"},{"name":"attic","status":"stopped"}]"#).unwrap()));
+        let first = |q: &str| results(&st, q)[0].act.clone();
+        assert!(matches!(first("ssh prev"), Act::CloudTerminal(n) if n == "preview"));
+        assert!(matches!(first("attic"), Act::Open(What::Menu(Menu::Cloud(n))) if n == "attic"));
+        assert!(matches!(first("boxd new web"), Act::Open(What::Menu(Menu::CloudNew(n))) if n == "web"));
+        assert!(matches!(first("boxd new"), Act::Open(What::Menu(Menu::CloudNew(n))) if n.is_empty()));
+        assert!(results(&st, "boxd new a;b").iter().all(|h| h.kind != "boxd"));
+    }
+    #[test]
+    fn boxd_that_is_silent_once_keeps_its_machines() {
+        use smooth_core::machines::{ssh, Status};
+        let mut st = state();
+        st.hear_boxd(Boxd::Machines(clouds::list(r#"[{"name":"web","status":"running"}]"#).unwrap()));
+        st.hear_boxd(Boxd::Silent("no network".into()));
+        assert_eq!((st.clouds.len(), st.awake()), (1, 1));
+        st.hear_boxd(Boxd::SignedOut);
+        assert!(st.clouds.is_empty());
+        // What boxd writes for `ssh` is there twice only while the switch is off.
+        st.network = Some((Status::default(), ssh("Host *.boxd boxd.sh web.boxd web.boxd.sh web.nyc.boxd web.nyc.boxd.sh other\n User boxd")));
+        st.list_machines();
+        assert_eq!(st.machines.len(), 3);
+        st.cfg.feeds.boxd = true;
+        st.list_machines();
+        assert_eq!(st.machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["other"]);
     }
     /// Reads the sources, so that no text of the interface is forgotten.
     #[test]

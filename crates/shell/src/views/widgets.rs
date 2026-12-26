@@ -3,9 +3,11 @@ use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::agents::Phase;
+use smooth_core::clouds::{Boxd, State as Cloudy};
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{span, Date, DAY};
 use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
+use smooth_core::machines::Net;
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
@@ -38,6 +40,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 404.0,
                 (PAD * 2.0 + 34.0 + if threads(st) == 0 { 160.0 } else { threads(st) as f32 * THREAD } + if threads(st) > 0 && st.silent().is_some() { 24.0 } else { 0.0 } + 46.0).min(max).min(620.0),
             ),
+            Island::Servers => (404.0, (PAD * 2.0 + 34.0 + machines_top(st) + if rows_height(st) == 0.0 { 130.0 } else { rows_height(st) }).min(max).min(620.0)),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
@@ -139,6 +142,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
         Island::T3 => t3(ui, a),
+        Island::Servers => machines(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
             title(ui, &mut a, tr("Wallpaper"), "");
@@ -472,6 +476,178 @@ fn t3_threads(ui: &mut Ui, mut a: Rect) {
         ui.spot(r, &format!("{}: {sub}", t.title), 14.0, Act::Agent(t.id.clone()));
     }
 }
+/// The switch of Tailscale and what it complains about.
+fn machines_top(st: &State) -> f32 {
+    let switch = if st.tailscale() == Net::Missing { 0.0 } else { 56.0 };
+    switch + if complaint(st).is_some() { 24.0 } else { 0.0 }
+}
+fn complaint(st: &State) -> Option<&str> {
+    st.network.as_ref()?.0.complaint.as_deref()
+}
+fn machines(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let net = st.tailscale();
+    title(ui, &mut a, tr("Servers"), &if net == Net::On { machines_line(st).0 } else { String::new() });
+    a.cut_top(4.0);
+    if net != Net::Missing {
+        let r = a.cut_top(48.0);
+        a.cut_top(8.0);
+        ui.card(r);
+        let state = match (st.switching, net) {
+            (Some(true), _) => tr("Connecting…"),
+            (Some(false), _) => tr("Switching off…"),
+            (_, Net::On) => tr("Connected"),
+            (_, Net::SignedOut) => tr("Click to sign in"),
+            (_, Net::Off) => tr("Off"),
+            _ if st.network.is_none() => tr("Asking…"),
+            _ => tr("No answer"),
+        };
+        let q = rect(r.x + 14.0, r.y, r.w - 80.0, r.h);
+        ui.text("Tailscale", rect(q.x, q.y + 5.0, q.w, 19.0), 13.0, 600, c.text);
+        ui.text(state, rect(q.x, q.y + 24.0, q.w, 16.0), 11.5, 400, if matches!(net, Net::SignedOut | Net::Waiting) && st.network.is_some() { c.warn } else { c.dim });
+        if net == Net::SignedOut {
+            ui.spot(r, "Tailscale", 16.0, Act::TailscaleSignIn).detail = state.into();
+        } else {
+            let on = st.switching.unwrap_or(net == Net::On);
+            ui.toggle(r, 14.0, 16.0, on, "Tailscale", Act::Tailscale(!on));
+        }
+    }
+    if let Some(s) = complaint(st) {
+        ui.text(s, a.cut_top(24.0), 12.0, 400, c.warn);
+    }
+    if rows_height(st) == 0.0 {
+        let (why, more) = match net {
+            _ if st.network.is_none() => (tr("Asking…"), ""),
+            Net::On => (tr("No servers in your network"), tr("Only those with a shell are listed")),
+            Net::Missing => (tr("No servers"), tr("Install Tailscale, or add hosts to .ssh/config")),
+            _ => (tr("Connect Tailscale to see your servers"), ""),
+        };
+        return ui.empty(a, g::COMPUTER, why, more);
+    }
+    ui.out.body = Some((a, rows_height(st)));
+}
+const BOXD: f32 = 34.0;
+/// The computers, and below them what is rented from boxd.
+fn rows_height(st: &State) -> f32 {
+    let clouds = if st.cfg.feeds.boxd { BOXD + st.clouds.len().max(1) as f32 * THREAD } else { 0.0 };
+    st.machines.len() as f32 * THREAD + clouds
+}
+pub fn cloud_state(s: &Cloudy) -> &str {
+    match s {
+        Cloudy::Running => tr("Running"),
+        Cloudy::Standby => tr("On standby"),
+        Cloudy::Hibernated => tr("Asleep"),
+        Cloudy::Stopped => tr("Stopped"),
+        Cloudy::Other(s) => s,
+    }
+}
+fn cloud_rows(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let known = matches!(st.boxd, Some(Boxd::Machines(_)));
+    let mut h = a.cut_top(BOXD);
+    if known {
+        let q = h.cut_right(42.0);
+        let r = rect(q.x, q.y, 34.0, q.h).center(32.0, 32.0);
+        ui.icon_button(r, g::ADD, tr("New machine"), Act::Open(What::Menu(Menu::CloudNew(String::new())))).tip = Some(tr("New machine").into());
+    }
+    let making = st.cloud_busy.iter().any(String::is_empty);
+    let (say, ill) = match &st.boxd {
+        _ if making => (tr("Creating a machine…"), false),
+        Some(Boxd::Silent(why)) if !st.clouds.is_empty() => (if why.is_empty() { tr("boxd does not answer") } else { why.as_str() }, true),
+        _ => ("", false),
+    };
+    ui.text("boxd", rect(h.x + 4.0, h.y, 60.0, h.h), 12.5, 600, c.dim);
+    ui.right(say, rect(h.x + 64.0, h.y, h.w - 70.0, h.h), 12.0, 400, if ill { c.warn } else { c.dim });
+    if st.clouds.is_empty() {
+        let r = a.cut_top(THREAD).inset(0.0, 2.0);
+        ui.card(r);
+        let (what, more, act) = match &st.boxd {
+            None => (tr("Asking…"), "", Act::None),
+            Some(Boxd::Missing) => (tr("boxd is not on this computer"), tr("Click to see how to install it"), Act::Url("https://boxd.sh".into())),
+            Some(Boxd::SignedOut) => (tr("Signed out"), tr("Click to sign in"), Act::CloudSignIn),
+            Some(Boxd::Silent(why)) => (tr("boxd does not answer"), why.as_str(), Act::None),
+            Some(Boxd::Machines(_)) => (tr("No machines yet"), "", Act::None),
+        };
+        let q = rect(r.x + 14.0, r.y, r.w - 28.0, r.h);
+        let top = if more.is_empty() { q.cy() - 9.5 } else { q.y + 5.0 };
+        ui.text(what, rect(q.x, top, q.w, 19.0), 13.0, 600, c.text);
+        ui.text(more, rect(q.x, q.y + 24.0, q.w, 16.0), 11.5, 400, c.dim);
+        if !matches!(act, Act::None) {
+            ui.spot(r, &format!("boxd: {what}"), 14.0, act).detail = more.into();
+        }
+        return;
+    }
+    for m in &st.clouds {
+        let r = a.cut_top(THREAD).inset(0.0, 2.0);
+        ui.card(r);
+        let color = match m.state {
+            Cloudy::Running => c.good,
+            Cloudy::Stopped => c.faint,
+            _ => c.dim,
+        };
+        let state = if st.cloud_busy.contains(&m.id) { tr("One moment…") } else { cloud_state(&m.state) };
+        let sub = [state, &m.size, if m.shared { tr("shared") } else { "" }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        ui.p.circle(r.x + 17.0, r.cy(), 4.0, color);
+        let q = rect(r.x + 33.0, r.y, r.w - 85.0, r.h);
+        ui.text(&m.name, rect(q.x, q.y + 5.0, q.w, 19.0), 13.0, 600, if m.state == Cloudy::Stopped { c.dim } else { c.text });
+        ui.text(&sub, rect(q.x, q.y + 24.0, q.w, 16.0), 11.5, 400, c.dim);
+        let menu = Act::Open(What::Menu(Menu::Cloud(m.id.clone())));
+        // A stopped one has to be started first, which is up to the user.
+        let (label, act) = if m.state == Cloudy::Stopped { (tr("More"), menu.clone()) } else { (tr("Open a terminal"), Act::CloudTerminal(m.id.clone())) };
+        let s = ui.spot(r, &format!("{label}: {}", m.name), 14.0, act);
+        (s.detail, s.alt) = (sub, menu.clone());
+        let more = rect(r.right() - 42.0, r.y, 34.0, r.h).center(32.0, 32.0);
+        ui.icon_button(more, g::MORE, &format!("{}: {}", tr("More"), m.name), menu);
+    }
+}
+fn machine_rows(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    for m in &st.machines {
+        let r = a.cut_top(THREAD).inset(0.0, 2.0);
+        ui.card(r);
+        let (color, state) = match m.online {
+            Some(true) => (c.good, tr("Online").to_string()),
+            Some(false) => (c.faint, m.seen.map_or(tr("Offline").to_string(), |t| last_seen(st, t))),
+            None => (c.dim, m.address.clone()),
+        };
+        // T3 Code may be connected with the same computer.
+        let busy =
+            st.cfg.feeds.servers.iter().filter(|s| host_of(&s.address).eq_ignore_ascii_case(&m.full) && !m.full.is_empty()).filter_map(|s| st.away.iter().find(|a| a.id == s.id)?.agents.as_ref());
+        let busy = busy.flatten().filter(|a| a.phase == Phase::Working || a.phase.waits()).count();
+        let mut parts = vec![state];
+        if m.direct == Some(false) {
+            parts.push(tr("slow, through a relay").into());
+        }
+        if busy > 0 {
+            parts.push(plural(busy as u64, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]));
+        }
+        if m.open() && m.target.is_none() {
+            parts.push(tr("Click to say who signs in").into());
+        }
+        let sub = parts.join(" · ");
+        ui.p.circle(r.x + 17.0, r.cy(), 4.0, color);
+        let q = rect(r.x + 33.0, r.y, r.w - 45.0 - 40.0, r.h);
+        ui.text(&m.name, rect(q.x, q.y + 5.0, q.w, 19.0), 13.0, 600, if m.open() { c.text } else { c.dim });
+        ui.text(&sub, rect(q.x, q.y + 24.0, q.w, 16.0), 11.5, 400, c.dim);
+        if m.open() {
+            ui.spot(r, &format!("{}: {}", tr("Open a terminal"), m.name), 14.0, Act::Terminal(m.name.clone())).detail = sub;
+        }
+        let copy = rect(r.right() - 42.0, r.y, 34.0, r.h).center(32.0, 32.0);
+        ui.icon_button(copy, g::COPY, &format!("{}: {}", tr("Copy the address"), m.name), Act::Copy(m.address.clone())).tip = Some(m.address.clone());
+    }
+    if st.cfg.feeds.boxd {
+        cloud_rows(ui, a);
+    }
+}
+fn host_of(address: &str) -> &str {
+    let rest = address.split_once("//").map_or(address, |r| r.1);
+    rest.split(['/', ':']).next().unwrap_or(rest)
+}
+fn last_seen(st: &State, at: i64) -> String {
+    let ago = (utc(st) - at).max(60);
+    let ago = if ago < DAY { span(ago) } else { plural((ago / DAY) as u64, "day", "days", ["dzień", "dni", "dni"]) };
+    format!("{} · {}", tr("Offline"), tr("last seen {} ago").replace("{}", &ago))
+}
 fn streak(st: &State, today: Date) -> u64 {
     let n = |d: Date| st.github.iter().find(|x| x.0 == d).map_or(0, |x| x.2);
     // Today does not break the streak until it is over.
@@ -614,6 +790,9 @@ pub fn body(ui: &mut Ui, w: &What) {
     }
     if *w == What::Widget(Island::T3) {
         return t3_threads(ui, a);
+    }
+    if *w == What::Widget(Island::Servers) {
+        return machine_rows(ui, a);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;

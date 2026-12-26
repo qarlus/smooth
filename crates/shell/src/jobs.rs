@@ -1,5 +1,6 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
+use smooth_core::clouds::Boxd;
 use smooth_core::color::Color;
 use smooth_core::credits::{self, Service};
 use smooth_core::date::{self, Date};
@@ -71,6 +72,18 @@ pub enum Msg {
     /// Those of a server, by its id.
     Server(String, Result<Vec<Agent>, Trouble>),
     Paired(Result<Server, Trouble>),
+    /// Who is there in the network of Tailscale, and what `ssh` knows.
+    Machines(os::machines::Seen),
+    /// Tailscale was switched, or says why not.
+    Switched(Result<(), String>),
+    /// The machines rented from boxd.
+    Clouds(Boxd),
+    /// One of them was told to do something, or nothing came of it.
+    Cloud(String, Result<(), Boxd>),
+    /// A new one, by its name.
+    CloudNew(Result<String, Boxd>),
+    /// A terminal was asked for on the computer of this name.
+    Terminal(String, os::machines::Opened),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
@@ -520,6 +533,44 @@ pub fn server(link: &Link, s: &Server) {
     thread("server", move || {
         let rows = os::servers::read(&s, os::agents::DAYS);
         link.send(Msg::Server(s.id.clone(), rows.map(|r| smooth_core::agents::agents(&r, &s.id, &s.name))));
+    });
+}
+pub fn machines(link: &Link) {
+    let link = link.clone();
+    thread("machines", move || link.send(Msg::Machines((os::machines::status(), os::machines::ssh()))));
+}
+pub fn tailscale(link: &Link, on: bool) {
+    let link = link.clone();
+    thread("tailscale", move || link.send(Msg::Switched(os::machines::switch(on))));
+}
+pub fn terminal(link: &Link, name: String, target: String) {
+    let link = link.clone();
+    thread("terminal", move || {
+        let how = os::machines::terminal(&name, &target);
+        link.send(Msg::Terminal(name, how));
+    });
+}
+pub fn clouds(link: &Link) {
+    let link = link.clone();
+    thread("clouds", move || link.send(Msg::Clouds(os::machines::clouds())));
+}
+pub fn cloud(link: &Link, verb: &'static str, id: String) {
+    let link = link.clone();
+    thread("cloud", move || {
+        let r = os::machines::cloud_do(verb, &id);
+        link.send(Msg::Cloud(id, r));
+    });
+}
+pub fn cloud_new(link: &Link, name: Option<String>) {
+    let link = link.clone();
+    thread("cloud", move || link.send(Msg::CloudNew(os::machines::cloud_new(name.as_deref()))));
+}
+/// A terminal on this machine, or one to sign in to boxd.
+pub fn cloud_terminal(link: &Link, id: Option<String>) {
+    let link = link.clone();
+    thread("terminal", move || {
+        let how = id.as_deref().map_or_else(os::machines::cloud_sign_in, os::machines::cloud_terminal);
+        link.send(Msg::Terminal(id.unwrap_or("boxd".into()), how));
     });
 }
 pub fn pair(link: &Link, p: Pairing) {

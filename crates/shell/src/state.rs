@@ -1,12 +1,14 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::clouds::{self, Boxd, Cloud};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
+use smooth_core::machines::{Machine, Net};
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
@@ -69,6 +71,12 @@ pub enum Menu {
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// A machine of boxd.
+    Cloud(String),
+    /// Asks first: others may be working on a shared one.
+    CloudSleep(String),
+    /// Asks first: a machine costs money. The name is empty when boxd may think of one.
+    CloudNew(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +123,8 @@ pub enum Field {
     Server,
     /// How low a balance may fall.
     Floor,
+    /// Who signs in to other computers.
+    Logins,
     Name,
     Font,
     Filter,
@@ -196,6 +206,18 @@ pub enum Act {
     /// Show what a to-do is about.
     TodoOpen(usize),
     ServerForget(String),
+    /// Sign in to a computer, by its name in the list, in a terminal.
+    Terminal(String),
+    /// The same for one that was typed.
+    Ssh(String),
+    /// A shell on a machine of boxd.
+    CloudTerminal(String),
+    /// `wake`, `hibernate` or `start` one.
+    Cloud(&'static str, String),
+    CloudNew(String),
+    CloudSignIn,
+    Tailscale(bool),
+    TailscaleSignIn,
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
@@ -426,6 +448,16 @@ pub struct State {
     pub away: Vec<Away>,
     /// A server is being connected.
     pub pairing: bool,
+    /// Tailscale and the hosts of `ssh`, once they have been asked, and the list made of them.
+    pub network: Option<os::machines::Seen>,
+    pub machines: Vec<Machine>,
+    /// What boxd said last, and the machines it told of, which stay when it does not answer once.
+    pub boxd: Option<Boxd>,
+    pub clouds: Vec<Cloud>,
+    /// Those that are doing what they were told. An empty name is the one being made.
+    pub cloud_busy: Vec<String>,
+    /// Tailscale is being switched on or off.
+    pub switching: Option<bool>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -494,6 +526,12 @@ impl State {
             agents: None,
             away: vec![],
             pairing: false,
+            network: None,
+            machines: vec![],
+            boxd: None,
+            clouds: vec![],
+            cloud_busy: vec![],
+            switching: None,
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
@@ -557,6 +595,29 @@ impl State {
             claude_ready: false,
             autostart: false,
         }
+    }
+    /// Put the list together again, after news or other settings.
+    pub fn list_machines(&mut self) {
+        self.machines = self.network.as_ref().map_or(vec![], |(status, ssh)| smooth_core::machines::list(status, ssh, &self.cfg.feeds.logins));
+        // boxd writes its machines into the settings of `ssh`, each by two names, and itself. They have their own place in the list.
+        let short: Vec<String> = self.machines.iter().filter(|m| m.name.ends_with(".boxd")).map(|m| format!("{}.sh", m.name)).collect();
+        let own = self.cfg.feeds.boxd;
+        self.machines.retain(|m| m.online.is_some() || m.name != "boxd.sh" && !short.contains(&m.name) && !(own && (m.name.ends_with(".boxd") || m.name.ends_with(".boxd.sh"))));
+    }
+    /// Take in what boxd says.
+    pub fn hear_boxd(&mut self, a: Boxd) {
+        match &a {
+            Boxd::Machines(m) => self.clouds = m.clone(),
+            Boxd::Silent(_) => {}
+            Boxd::Missing | Boxd::SignedOut => self.clouds.clear(),
+        }
+        self.boxd = Some(a);
+    }
+    pub fn awake(&self) -> usize {
+        self.clouds.iter().filter(|m| m.state == clouds::State::Running).count()
+    }
+    pub fn tailscale(&self) -> Net {
+        self.network.as_ref().map_or(Net::Waiting, |n| n.0.net)
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)

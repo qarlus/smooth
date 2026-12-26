@@ -181,6 +181,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::T3 => "T3 Code",
+        Island::Servers => tr("Servers"),
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
     }
@@ -417,6 +418,9 @@ fn rows(l: &mut List, p: Page) {
             if t3 {
                 servers(l);
             }
+            if cfg.bar.order.contains(&Island::Servers) {
+                logins(l);
+            }
             l.section(tr("Weather"));
             match &cfg.weather.town {
                 Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),
@@ -509,6 +513,12 @@ fn servers(l: &mut List) {
     } else {
         l.field(tr("Add a server"), tr("A pairing link from its T3 Code: Settings → Sharing & access"), Field::Server, "https://…/pair#token=…");
     }
+}
+fn logins(l: &mut List) {
+    l.section(tr("Servers"));
+    l.field(tr("Sign in to servers as"), tr("A user name, or several: karl, root@web"), Field::Logins, tr("User name"));
+    l.note(tr("Smooth keeps only the names. ssh uses the keys in your .ssh folder and asks for a password or passphrase itself, in the terminal. What is set up in .ssh/config works too."));
+    l.toggle("boxd", tr("List your machines at boxd.sh. Needs its program on this computer"), l.ui.st.cfg.feeds.boxd, |c| c.feeds.boxd = !c.feeds.boxd);
 }
 fn credits(l: &mut List) {
     let st = l.ui.st;

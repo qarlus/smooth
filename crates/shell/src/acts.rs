@@ -190,6 +190,57 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::Terminal(name) => {
+                let Some(m) = self.st.machines.iter().find(|m| m.name == name).cloned() else { return };
+                match m.target {
+                    Some(t) => self.sign_in(name, t),
+                    None => {
+                        self.open(What::Settings(Page::Feeds), Some(at.monitor), None);
+                        self.say(&tr("Who signs in to {}?").replace("{}", &name), tr("Write it under “Sign in to servers as”"));
+                    }
+                }
+            }
+            Act::Ssh(target) => {
+                let name = target.rsplit('@').next().unwrap_or(&target).to_string();
+                self.sign_in(name, target);
+            }
+            Act::CloudTerminal(id) => {
+                self.expect();
+                self.close(false);
+                jobs::cloud_terminal(&self.link, Some(id));
+            }
+            Act::CloudSignIn => {
+                self.expect();
+                self.close(false);
+                jobs::cloud_terminal(&self.link, None);
+            }
+            Act::Cloud(verb, id) => {
+                if !self.st.cloud_busy.contains(&id) {
+                    self.st.cloud_busy.push(id.clone());
+                    self.dirty |= topic::MACHINES;
+                    jobs::cloud(&self.link, verb, id);
+                }
+            }
+            Act::CloudNew(name) => {
+                // One at a time: each costs money.
+                if !self.st.cloud_busy.iter().any(String::is_empty) {
+                    self.st.cloud_busy.push(String::new());
+                    self.dirty |= topic::MACHINES;
+                    jobs::cloud_new(&self.link, Some(name).filter(|n| !n.is_empty()));
+                }
+            }
+            Act::Tailscale(on) => {
+                if self.st.switching.is_none() {
+                    self.st.switching = Some(on);
+                    self.dirty |= topic::MACHINES;
+                    jobs::tailscale(&self.link, on);
+                }
+            }
+            Act::TailscaleSignIn => {
+                self.expect();
+                self.close(false);
+                util::thread("open", smooth_platform::machines::sign_in);
+            }
             Act::ServerForget(id) => {
                 smooth_platform::servers::forget(&id);
                 self.set(|c| c.feeds.servers.retain(|s| s.id != id));
@@ -459,6 +510,11 @@ impl App {
         util::thread("launch", move || {
             apps::launch(&id, admin);
         });
+    }
+    fn sign_in(&mut self, name: String, target: String) {
+        self.expect();
+        self.close(false);
+        jobs::terminal(&self.link, name, target);
     }
     fn start_timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
@@ -734,7 +790,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::Floor => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Floor | Field::Logins => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -749,6 +805,11 @@ impl App {
                     self.set(|c| c.ai.floor = n);
                 }
                 self.st.drafts.insert(f, TextBox::new(&crate::views::settings::floor(self.st.cfg.ai.floor)));
+                self.dirty |= topic::EDIT;
+            }
+            Field::Logins => {
+                self.set(|c| c.feeds.logins = smooth_core::machines::logins(&t));
+                self.st.drafts.insert(f, TextBox::new(&self.st.cfg.feeds.logins.join(", ")));
                 self.dirty |= topic::EDIT;
             }
             Field::Github => {

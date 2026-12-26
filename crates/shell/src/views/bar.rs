@@ -4,11 +4,13 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::clouds::Boxd;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
+use smooth_core::machines::Net;
 use smooth_core::usage::Window;
 use smooth_core::{rect, Rect};
 
@@ -82,6 +84,21 @@ pub fn draw(ui: &mut Ui, i: Island) {
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
 }
 
+/// How many computers are there, or why nobody knows. `true` when something is the matter.
+pub fn machines_line(st: &State) -> (String, bool) {
+    let net = st.tailscale();
+    let there = st.machines.iter().filter(|m| m.online == Some(true)).count() + st.awake();
+    match net {
+        // Those of boxd are there without Tailscale.
+        Net::Off | Net::Missing if matches!(st.boxd, Some(Boxd::Machines(_))) => (format!("{there} {}", tr("online")), false),
+        _ if st.network.is_none() => ("…".into(), false),
+        Net::On => (format!("{there} {}", tr("online")), st.network.as_ref().is_some_and(|n| n.0.complaint.is_some())),
+        Net::Off => (tr("Tailscale is off").into(), false),
+        Net::SignedOut => (tr("Tailscale: signed out").into(), true),
+        Net::Waiting => (tr("Tailscale does not answer").into(), true),
+        Net::Missing => (st.machines.len().to_string(), false),
+    }
+}
 /// What an island says, in words.
 fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
@@ -99,6 +116,7 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::T3 => agents_line(st).0,
+        Island::Servers => machines_line(st).0,
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
     }
@@ -137,6 +155,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::T3 => w("T3 Code"),
+        Island::Servers => w("Servers"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Status | Island::Apps | Island::Tray => None,
@@ -434,6 +453,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(8.0);
             let (text, waits) = agents_line(st);
             f.text(&text, 13.0, 600, if waits { c.warn } else { c.text });
+        }
+        Island::Servers => {
+            let (text, ill) = machines_line(st);
+            f.icon(g::COMPUTER, 15.0, if ill { c.warn } else { c.dim });
+            f.gap(7.0);
+            f.text(&text, 13.0, 600, if ill { c.warn } else { c.text });
         }
         Island::ScreenTime => {
             for (id, _) in st.screen.top(day, 3) {

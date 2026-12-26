@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.102
+
+### New
+
+- An island for servers: the computers with a shell in your Tailscale network and the hosts in `.ssh/config`, with who is online. A click signs in with
+  `ssh` in a new window of Rex, or in the terminal Windows uses. Typing a name or `ssh name` in Start does the same. The panel also switches
+  Tailscale on and off. The island is off until you switch it on under Settings → Bar; say who signs in under Settings → Weather and accounts.
+- Machines from boxd.sh in the same panel, once you switch *boxd* on under Settings → Weather and accounts. It shows which are running or asleep. A click opens a
+  terminal and wakes the machine, a right click puts it to sleep, wakes it or opens its website, and + makes a new one after asking you. `boxd new name` in Start
+  does that too. Smooth asks before it puts a shared machine to sleep. It works through the `boxd` program with your own login there. Listing was tried with a real
+  account; the terminal, sleep, wake, start and new machines only with a stand-in for `boxd`, so please report what goes wrong.
+
 ## 0.5.101
 
 ### New

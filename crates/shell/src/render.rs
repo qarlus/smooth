@@ -5,6 +5,7 @@ use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::clouds::{self, Boxd};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
@@ -12,6 +13,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
+use smooth_core::machines::{Machine, Net, Status};
 use smooth_core::release::{Note, Release, Version};
 use smooth_core::removal::{Entry, Remove};
 use smooth_core::servers::Server;
@@ -200,6 +202,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
+        "menu-cloud" => What::Menu(Menu::Cloud("preview".into())),
+        "menu-cloud-sleep" => What::Menu(Menu::CloudSleep("nightly".into())),
+        "menu-cloud-new" => What::Menu(Menu::CloudNew("web".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
@@ -207,6 +212,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
             Some(("settings", p)) => {
+                st.cfg.bar.order.push(Island::Servers);
+                st.cfg.feeds.logins = vec!["ada".into(), "root@web".into()];
+                st.drafts.insert(Field::Logins, TextBox::new("ada, root@web"));
                 st.cfg.feeds.servers = ["Studio", "Attic"].map(|n| Server { id: n.into(), name: n.into(), address: String::new() }).into();
                 st.away = ["Studio", "Attic"].map(Away::new).into();
                 (st.away[0].agents, st.away[1].trouble) = (Some(vec![]), Some(Trouble::Silent));
@@ -681,6 +689,22 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);
         }
     }
+    let machine = |name: &str, online, ago: i64, direct| Machine {
+        name: name.into(),
+        address: "100.90.12.7".into(),
+        online,
+        seen: (ago > 0).then_some(utc - ago),
+        direct,
+        target: Some(format!("ada@{name}")),
+        full: format!("{name}.example.ts.net"),
+    };
+    st.machines = vec![machine("studio", Some(true), 0, Some(true)), machine("web", Some(true), 0, Some(false)), machine("harbour", None, 0, None), machine("attic", Some(false), 8 * 86400, None)];
+    st.network = Some((Status { net: Net::On, ..Default::default() }, Default::default()));
+    st.cfg.feeds.boxd = true;
+    st.hear_boxd(Boxd::Machines(
+        clouds::list(r#"[{"name":"preview","status":"running","size":"2x8G","url":"https://preview.boxd.sh"},{"name":"nightly","status":"hibernated","size":"1x4G","sharing":"shared"}]"#)
+            .unwrap_or_default(),
+    ));
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];

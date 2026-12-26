@@ -107,6 +107,8 @@ pub enum Island {
     Tray,
     /// The threads of T3 Code.
     T3,
+    /// Computers to work on: Tailscale and `ssh`.
+    Servers,
 }
 
 impl Island {
@@ -123,6 +125,7 @@ impl Island {
         Island::ScreenTime,
         Island::Wallpaper,
         Island::T3,
+        Island::Servers,
         Island::Tray,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
@@ -287,6 +290,10 @@ pub struct Feeds {
     pub clipboard: bool,
     /// Other computers with T3 Code.
     pub servers: Vec<crate::servers::Server>,
+    /// Who signs in to the computers of the servers island: `karl`, or `root@web` for one of them.
+    pub logins: Vec<String>,
+    /// Machines rented from boxd.sh are among the servers.
+    pub boxd: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -393,7 +400,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), github_private: true, calendars: vec![], clipboard: true, servers: vec![] }
+        Self { github: String::new(), github_private: true, calendars: vec![], clipboard: true, servers: vec![], logins: vec![], boxd: false }
     }
 }
 

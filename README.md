@@ -62,6 +62,11 @@ permission, and a click opens that thread. Off until you switch it on under *Not
 opens a list of all recent threads. Threads on other computers are there too once you add each of them under *Settings → Weather and accounts*, with a
 pairing link from *Settings → Sharing & access* in its T3 Code (or `t3 pair` in a terminal there). During focus the news wait, and come as one summary at the end.
 
+**Servers.** The *Servers* island shows which computers of your Tailscale network are online, next to the hosts in `.ssh/config`. A click opens a
+terminal there, in Rex if you have it, and so does `ssh name` in Start. Smooth keeps only user names: `ssh` finds the keys and asks for
+passwords itself. The panel switches Tailscale on and off. The island is off until you add it under *Settings → Bar*.
+Machines from [boxd.sh](https://boxd.sh) can be in there too: *boxd* under *Settings → Weather and accounts*. Smooth uses the `boxd` program and its login, and never deletes a machine.
+
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
 

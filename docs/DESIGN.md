@@ -214,6 +214,15 @@ database of 1.2 GB), because T3 Code replaces the file when it tidies up, and on
 titles and states, never for messages. `core/agents.rs` decides what they mean, by the rules T3 Code applies itself. A database this does not
 understand is the same as none.
 
+The servers island asks `tailscale status --json` every 30 seconds, every 5 while its panel is open, and not at all while the island is off or
+nobody can see the bar. `core/machines.rs` joins the answer with `~/.ssh/config`. Names come from other computers, so only letters, digits, dots, dashes and
+underscores get as far as a command line. Of all the `ssh.exe` around the newest is used: the one of Windows can be too old for servers that insist on
+newer ways to exchange keys. The terminal stays open after `ssh` could not connect, so that one can read why.
+
+Machines of boxd.sh come from `boxd machine list --json` (`core/clouds.rs`), every two minutes, or every 15 seconds while the panel is open. Without a login `boxd` opens the
+browser by itself, so Smooth first looks whether `credentials.json` is there, and does not run `boxd` when it is not. It does not read that file. `boxd` also adds its machines to
+`~/.ssh/config`; those are left out of the list above. A machine costs money, so a new one is made only after a question, and nothing deletes one.
+
 Windows gives other programs the words of a notification but not its picture. That is in the original text, which Windows keeps in
 `wpndatabase.db`; it is opened read-only, with the SQLite that comes with Windows, and only when there is a new notification. If that ever stops working, the icon of the app
 is shown instead.
@@ -290,7 +299,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.
-- `SMOOTH_SCREEN=1` uses that monitor only, counted from 0; `1,2` uses both. `SMOOTH_TEST=1` is for automatic checks: the program takes neither the focus nor the clipboard.
+- `SMOOTH_SCREEN=1` uses that monitor only, counted from 0; `1,2` uses both. `SMOOTH_TEST=1` is for automatic checks: the program takes neither the focus nor the clipboard, and does not switch Tailscale. `SMOOTH_TAILSCALE=path` names a program to ask in its place. `SMOOTH_BOXD=path` does the same for `boxd`, which is otherwise left alone.
 - `cargo run -p smooth-platform --example probe -- <part>` prints what the platform layer sees.
 
 ## Left out on purpose

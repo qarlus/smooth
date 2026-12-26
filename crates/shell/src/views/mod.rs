@@ -43,6 +43,7 @@ pub mod topic {
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
     pub const AGENTS: u32 = 1 << 25;
+    pub const MACHINES: u32 = 1 << 26;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -64,6 +65,8 @@ pub fn title(st: &State, w: &What) -> String {
         What::Welcome(_) => smooth_core::APP.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
+        What::Menu(Menu::CloudSleep(id)) => menu::sleep_question(st, id),
+        What::Menu(Menu::CloudNew(name)) => menu::new_machine(name),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
@@ -83,6 +86,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::T3) | What::Widget(I::T3) => AGENTS | ICONS,
+        What::Island(I::Servers) | What::Widget(I::Servers) => MACHINES | AGENTS,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,

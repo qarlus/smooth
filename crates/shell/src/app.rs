@@ -10,6 +10,7 @@ use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::clouds::Boxd;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
@@ -22,6 +23,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
+use smooth_platform::machines::{Opened, REX};
 use smooth_platform::servers::Trouble;
 use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
@@ -74,6 +76,10 @@ pub enum Tick {
     Agents,
     /// The agents on other computers.
     Servers,
+    /// Who is there in the network.
+    Machines,
+    /// The machines rented from boxd.
+    Clouds,
     /// Is there a new version?
     Update,
     /// What an update has left behind can go.
@@ -174,6 +180,9 @@ pub struct App {
     /// The balances that are known to be low.
     low: Vec<String>,
     pub held: Held,
+    /// The network is being asked who is there, and boxd what it has.
+    asking: bool,
+    asking_boxd: bool,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
     // The pointer and the keyboard.
@@ -288,6 +297,8 @@ impl App {
             used_up: HashMap::new(),
             low: store::load(&file("low.json")),
             held: Held::default(),
+            asking: false,
+            asking_boxd: false,
             agents_at: None,
             hover: None,
             pointer: None,
@@ -340,7 +351,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Servers, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Servers, Tick::Machines, Tick::Clouds, Tick::Look] {
             a.at(t, now);
         }
         jobs::remote(&a.link);
@@ -663,6 +674,8 @@ impl App {
                 self.agents(None, None);
             }
             Tick::Servers => self.servers(),
+            Tick::Machines => self.look_for_machines(),
+            Tick::Clouds => self.look_for_clouds(),
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
                     crate::update::look(&self.link);
@@ -730,7 +743,7 @@ impl App {
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
-                for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
+                for t in [Tick::Weather, Tick::Calendars, Tick::Github, Tick::Machines, Tick::Clouds] {
                     self.later(t, 8000);
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
@@ -1094,6 +1107,45 @@ impl App {
                     ),
                 }
             }
+            Msg::Machines(now) => {
+                self.asking = false;
+                if st.network.as_ref() != Some(&now) && shows_machines(&st.cfg) {
+                    st.network = Some(now);
+                    st.list_machines();
+                    self.dirty |= topic::MACHINES;
+                }
+            }
+            Msg::Switched(r) => {
+                let on = st.switching.take();
+                self.dirty |= topic::MACHINES;
+                if let Err(why) = r {
+                    self.say(if on == Some(false) { tr("Tailscale stays on") } else { tr("Tailscale does not connect") }, &why);
+                }
+                self.later(Tick::Machines, 0);
+            }
+            Msg::Clouds(a) => {
+                self.asking_boxd = false;
+                if st.boxd.as_ref() != Some(&a) && shows_clouds(&st.cfg) {
+                    st.hear_boxd(a);
+                    self.dirty |= topic::MACHINES;
+                }
+            }
+            Msg::Cloud(id, r) => {
+                st.cloud_busy.retain(|b| *b != id);
+                self.cloud_done(r.err());
+            }
+            Msg::CloudNew(r) => {
+                st.cloud_busy.retain(|b| !b.is_empty());
+                match r {
+                    Ok(id) => {
+                        self.cloud_done(None);
+                        self.expect();
+                        jobs::cloud_terminal(&self.link, Some(id));
+                    }
+                    Err(a) => self.cloud_done(Some(a)),
+                }
+            }
+            Msg::Terminal(name, how) => self.terminal_opened(&name, how),
             Msg::Wallpaper(small, accent, blurred) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
@@ -1613,6 +1665,10 @@ impl App {
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Servers) => {
+                self.later(Tick::Machines, 0);
+                self.later(Tick::Clouds, 0);
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -1626,6 +1682,7 @@ impl App {
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                self.st.drafts.insert(Field::Logins, TextBox::new(&self.st.cfg.feeds.logins.join(", ")));
                 self.st.drafts.insert(Field::Floor, TextBox::new(&crate::views::settings::floor(self.st.cfg.ai.floor)));
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
@@ -1934,6 +1991,70 @@ impl App {
         }
         self.after(Tick::Servers, 0);
     }
+    fn look_for_machines(&mut self) {
+        if !shows_machines(&self.st.cfg) {
+            if self.st.network.take().is_some() {
+                self.st.machines.clear();
+                self.dirty |= topic::MACHINES;
+            }
+            return;
+        }
+        let looked_at = self.panel() == Some(&What::Widget(Island::Servers));
+        // Nobody sees it: the next look comes when somebody might.
+        if !self.asking && (looked_at || self.visible && !self.game) {
+            self.asking = true;
+            jobs::machines(&self.link);
+        }
+        self.after(Tick::Machines, if looked_at { 5000 } else { 30_000 });
+    }
+    fn look_for_clouds(&mut self) {
+        if !shows_clouds(&self.st.cfg) {
+            if self.st.boxd.take().is_some() {
+                self.st.clouds.clear();
+                self.dirty |= topic::MACHINES;
+            }
+            return;
+        }
+        // Wait for the answer that is on its way: it may be older than what has just happened.
+        if self.asking_boxd {
+            return self.after(Tick::Clouds, 1000);
+        }
+        let looked_at = self.panel() == Some(&What::Widget(Island::Servers));
+        if looked_at || self.visible && !self.game {
+            self.asking_boxd = true;
+            jobs::clouds(&self.link);
+        }
+        // It goes through the internet, so not as often as the network at hand.
+        self.after(Tick::Clouds, if looked_at { 15_000 } else { 120_000 });
+    }
+    fn cloud_done(&mut self, trouble: Option<Boxd>) {
+        self.dirty |= topic::MACHINES;
+        match trouble {
+            None => {}
+            Some(Boxd::Silent(why)) => self.say(tr("That did not work"), if why.is_empty() { tr("boxd does not answer") } else { &why }),
+            Some(_) => self.say(tr("That did not work"), tr("Sign in to boxd first")),
+        }
+        self.later(Tick::Clouds, 0);
+    }
+    fn terminal_opened(&mut self, name: &str, how: Opened) {
+        match how {
+            Opened::Window => {}
+            Opened::NoSsh => self.say(tr("That did not work"), tr("There is no ssh on this computer")),
+            Opened::Failed => self.say(tr("That did not work"), name),
+            Opened::Rex => {
+                let rex = |w: &&wins::Win| w.exe.to_lowercase().ends_with(REX);
+                // The one used last stands first.
+                match self.st.wins.iter().find(rex).map(|w| w.hwnd) {
+                    Some(h) => {
+                        self.passing = None;
+                        self.cancel(Tick::Passing);
+                        wins::activate(h);
+                    }
+                    None => util::thread("rex", smooth_platform::machines::show_rex),
+                }
+            }
+        }
+    }
     /// One list out of those of all computers.
     fn threads(&mut self) {
         let st = &mut self.st;
@@ -2177,6 +2298,15 @@ impl App {
         if watches_agents(&was) != watches_agents(&now) || was.feeds.servers != now.feeds.servers {
             self.after(Tick::Servers, 0);
         }
+        if was.feeds.logins != now.feeds.logins || was.feeds.boxd != now.feeds.boxd {
+            self.st.list_machines();
+        }
+        if shows_machines(&was) != shows_machines(&now) {
+            self.later(Tick::Machines, 0);
+        }
+        if shows_clouds(&was) != shows_clouds(&now) {
+            self.later(Tick::Clouds, 0);
+        }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
@@ -2266,4 +2396,10 @@ pub fn start(run: Run) -> Result<()> {
 /// Somebody wants to know what the agents of T3 Code do.
 fn watches_agents(c: &Config) -> bool {
     c.alerts.agents != Agents::Off || c.bar.order.contains(&Island::T3)
+}
+fn shows_machines(c: &Config) -> bool {
+    c.bar.order.contains(&Island::Servers)
+}
+fn shows_clouds(c: &Config) -> bool {
+    shows_machines(c) && c.feeds.boxd
 }
