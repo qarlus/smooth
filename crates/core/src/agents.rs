@@ -80,6 +80,17 @@ fn phase(r: &Row) -> Phase {
     }
 }
 
+/// Those that wait for the user, then those at work, then the rest, each in the order they came.
+pub fn sorted(all: &[Agent]) -> Vec<&Agent> {
+    let mut v: Vec<_> = all.iter().collect();
+    v.sort_by_key(|a| match a.phase {
+        p if p.waits() => 0,
+        Phase::Working => 1,
+        _ => 2,
+    });
+    v
+}
+
 /// The threads the user has started. When a helper of one of them waits, the thread does.
 pub fn agents(rows: &[Row]) -> Vec<Agent> {
     let mut out: Vec<Agent> =
@@ -155,6 +166,12 @@ mod tests {
         assert_eq!((v.len(), v[0].phase, v[0].title.as_str()), (1, Phase::Approval, "a"));
         // One that goes in circles.
         assert!(agents(&[Row { parent: "c".into(), ..row("b", "running") }, asks]).is_empty());
+    }
+    #[test]
+    fn who_waits_comes_first() {
+        let asks = Row { request: "command".into(), ..row("c", "running") };
+        let all = agents(&[row("a", "completed"), row("b", "running"), asks, row("d", "failed")]);
+        assert_eq!(sorted(&all).iter().map(|a| a.id.as_str()).collect::<String>(), "cbad");
     }
     #[test]
     fn only_changes_are_news() {

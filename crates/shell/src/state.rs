@@ -614,6 +614,9 @@ impl State {
     }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
+        if self.cfg.alerts.agents == Agents::Off {
+            return vec![];
+        }
         let all = || self.agents.iter().flatten();
         let waiting: Vec<_> = all().filter(|a| a.phase.waits()).collect();
         if waiting.is_empty() && self.cfg.alerts.agents == Agents::All {

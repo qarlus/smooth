@@ -205,7 +205,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),
-            Some(("widget", i)) => What::Widget(island(i)?),
+            Some(("widget", i)) => {
+                st.agents =
+                    Some(vec![agent("Release notes", Phase::Done), agent("Dark theme for the settings", Phase::Question), agent("Faster search", Phase::Working), agent("Old idea", Phase::Idle)]);
+                What::Widget(island(i)?)
+            }
             Some(("pill", mode)) => {
                 if mode != "music" {
                     st.track = None;

@@ -15,6 +15,17 @@ fn main() {
         let t = Instant::now();
         println!("== {a}");
         match a.as_str() {
+            "agents" => {
+                let root = agents::root().unwrap();
+                match agents::read(&root) {
+                    Some(rows) => {
+                        let all = smooth_core::agents::agents(&rows);
+                        println!("{} threads, link: {}", all.len(), all.first().and_then(|a| agents::link(&root, &a.id)).is_some());
+                        all.iter().for_each(|a| println!("{:?} {}", a.phase, a.title));
+                    }
+                    None => println!("cannot be read"),
+                }
+            }
             "sys" => {
                 println!("{:?}", util::system_look());
                 for m in util::monitors() {

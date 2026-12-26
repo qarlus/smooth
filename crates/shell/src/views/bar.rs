@@ -97,6 +97,7 @@ fn detail(st: &State, i: Island) -> String {
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
+        Island::T3 => agents_line(st).0,
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
     }
@@ -133,6 +134,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
+        Island::T3 => w("T3 Code"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Status | Island::Apps | Island::Tray => None,
@@ -414,6 +416,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(if i > 0 { 3.0 } else { 0.0 });
             }
         }
+        Island::T3 => {
+            f.add(20.0, |ui, r| match st.t3() {
+                Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(20.0, 20.0)),
+                None => ui.p.icon(g::CODE, r, 14.0, c.dim),
+            });
+            f.gap(8.0);
+            let (text, waits) = agents_line(st);
+            f.text(&text, 13.0, 600, if waits { c.warn } else { c.text });
+        }
         Island::ScreenTime => {
             for (id, _) in st.screen.top(day, 3) {
                 f.add(20.0, |ui, r| ui.picture(&IconRef::App(id), r.center(20.0, 20.0)));
@@ -510,6 +521,15 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+/// How many agents wait, or else how many work, and whether it is the first.
+pub fn agents_line(st: &State) -> (String, bool) {
+    let n = |f: fn(Phase) -> bool| st.agents.iter().flatten().filter(|a| f(a.phase)).count() as u64;
+    match (n(Phase::waits), n(|p| p == Phase::Working)) {
+        (0, 0) => (tr("All quiet").into(), false),
+        (0, w) => (plural(w, "working", "working", ["pracuje", "pracują", "pracuje"]), false),
+        (w, _) => (plural(w, "waiting", "waiting", ["czeka", "czekają", "czeka"]), true),
+    }
+}
 /// What an agent is up to.
 pub fn doing(p: Phase) -> &'static str {
     match p {

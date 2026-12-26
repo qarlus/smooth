@@ -630,7 +630,7 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
-            Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
+            Tick::Agents if watches_agents(&self.st.cfg) => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
                 if now != self.agents_at {
                     self.agents_at = now;
@@ -640,7 +640,7 @@ impl App {
             }
             Tick::Agents => {
                 (self.agents_at, self.st.agents) = (None, None);
-                self.dirty |= topic::APPS | topic::PILL;
+                self.dirty |= topic::APPS | topic::PILL | topic::AGENTS;
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
@@ -1810,7 +1810,7 @@ impl App {
     /// Agents have moved on. What matters most is told, unless the user is looking at T3 Code anyway.
     fn agents(&mut self, now: Option<Vec<Agent>>) {
         let was = std::mem::replace(&mut self.st.agents, now);
-        self.dirty |= topic::APPS | topic::PILL;
+        self.dirty |= topic::APPS | topic::PILL | topic::AGENTS;
         let (Some(was), Some(now)) = (was, &self.st.agents) else { return };
         let mut news = smooth_core::agents::news(&was, now);
         news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
@@ -1970,7 +1970,7 @@ impl App {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
         }
-        if was.alerts.agents != now.alerts.agents {
+        if watches_agents(&was) != watches_agents(&now) {
             self.after(Tick::Agents, 0);
         }
         if was.ai != now.ai {
@@ -2057,4 +2057,9 @@ pub fn start(run: Run) -> Result<()> {
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     App::new(run)?.main_loop();
     Ok(())
+}
+
+/// Somebody wants to know what the agents of T3 Code do.
+fn watches_agents(c: &Config) -> bool {
+    c.alerts.agents != Agents::Off || c.bar.order.contains(&Island::T3)
 }

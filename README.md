@@ -54,7 +54,8 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 (every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
 
 **Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
-permission, and a click opens that thread. Off until you switch it on under *Notifications*.
+permission, and a click opens that thread. Off until you switch it on under *Notifications*. The *T3 Code* island shows how many wait or work, and
+opens a list of all recent threads.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.

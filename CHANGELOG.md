@@ -8,6 +8,7 @@ those who use Smooth: what they will notice, in plain words.
 ### New
 
 - GitHub activity counts commits in private repositories when the GitHub CLI is signed in as that user.
+- An island for T3 Code shows how many agents wait or work. A click lists the recent threads, another opens one.
 
 ## 0.5.0
 

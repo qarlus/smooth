@@ -2,6 +2,7 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::agents::Phase;
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{span, Date, DAY};
 use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
@@ -32,6 +33,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
+            Island::T3 => (404.0, (PAD * 2.0 + 34.0 + if threads(st) == 0 { 160.0 } else { threads(st) as f32 * THREAD } + 46.0).min(max).min(620.0)),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
@@ -132,6 +134,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
+        Island::T3 => t3(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
             title(ui, &mut a, tr("Wallpaper"), "");
@@ -395,6 +398,47 @@ fn github(ui: &mut Ui, mut a: Rect) {
     let area = rect(a.x, a.y, a.w, 7.0 * cell);
     ui.spot(area, tr("Open profile"), 6.0, Act::Url(format!("https://github.com/{user}"))).glow = None;
 }
+const THREAD: f32 = 50.0;
+fn threads(st: &State) -> usize {
+    st.agents.as_ref().map_or(0, |a| a.len())
+}
+/// The threads of T3 Code that moved lately.
+fn t3(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
+    title(ui, &mut a, "T3 Code", &if threads(st) > 0 { agents_line(st).0 } else { String::new() });
+    a.cut_top(4.0);
+    let foot = a.cut_bottom(36.0);
+    a.cut_bottom(10.0);
+    if let Some(app) = st.t3() {
+        ui.button(foot, None, tr("Open T3 Code"), Kind::Normal, Act::App(app.id.clone()));
+    }
+    if threads(st) == 0 {
+        let why = if st.agents.is_none() { tr("T3 Code cannot be read") } else { tr("No threads in the last days") };
+        return ui.empty(a, g::CODE, why, "");
+    }
+    ui.out.body = Some((a, threads(st) as f32 * THREAD));
+}
+fn t3_threads(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    for t in smooth_core::agents::sorted(st.agents.as_deref().unwrap_or_default()) {
+        let r = a.cut_top(THREAD).inset(0.0, 2.0);
+        ui.card(r);
+        let color = match t.phase {
+            p if p.waits() => c.warn,
+            Phase::Working => c.accent,
+            Phase::Failed => c.bad,
+            Phase::Done => c.good,
+            _ => c.faint,
+        };
+        ui.p.circle(r.x + 17.0, r.cy(), 4.0, color);
+        let state = if t.phase == Phase::Idle { tr("Stopped") } else { doing(t.phase) };
+        let sub = [state, t.project.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let q = rect(r.x + 33.0, r.y, r.w - 45.0, r.h);
+        ui.text(&t.title, rect(q.x, q.y + 5.0, q.w, 19.0), 13.0, 600, c.text);
+        ui.text(&sub, rect(q.x, q.y + 24.0, q.w, 16.0), 11.5, 400, if t.phase.waits() { c.warn } else { c.dim });
+        ui.spot(r, &format!("{}: {sub}", t.title), 14.0, Act::Agent(t.id.clone()));
+    }
+}
 fn streak(st: &State, today: Date) -> u64 {
     let n = |d: Date| st.github.iter().find(|x| x.0 == d).map_or(0, |x| x.2);
     // Today does not break the streak until it is over.
@@ -534,6 +578,9 @@ pub fn body(ui: &mut Ui, w: &What) {
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
         }
         return;
+    }
+    if *w == What::Widget(Island::T3) {
+        return t3_threads(ui, a);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;
