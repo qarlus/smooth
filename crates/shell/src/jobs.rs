@@ -7,10 +7,12 @@ use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
 use smooth_core::removal::Remove;
+use smooth_core::servers::{Pairing, Server};
 use smooth_core::stash::{is_shot, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
+use smooth_platform::servers::Trouble;
 use smooth_platform::util::{data_dir, hwnd, thread, to_local};
 use smooth_platform::Post;
 use std::path::PathBuf;
@@ -66,6 +68,9 @@ pub enum Msg {
     Updated(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
+    /// Those of a server, by its id.
+    Server(String, Result<Vec<Agent>, Trouble>),
+    Paired(Result<Server, Trouble>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
@@ -360,7 +365,12 @@ fn github_whole(user: &str) -> Option<Vec<(Date, u8, u32)>> {
         let mut args = vec!["graphql".to_string(), "-f".into(), format!("query={query}")];
         args.extend(vars.iter().flat_map(|(k, v)| ["-f".to_string(), format!("{k}={v}")]));
         let args: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
-        Some(String::from_utf8_lossy(&crate::update::gh(&args)?).into_owned())
+        // There are many questions, and one that got lost must not cost all the answers.
+        let answer = (0..3).find_map(|i| {
+            std::thread::sleep(Duration::from_secs(i * 2));
+            crate::update::gh(&args)
+        });
+        Some(String::from_utf8_lossy(&answer?).into_owned())
     };
     let mut v = feeds::viewer(&ask(feeds::VIEWER, &[])?)?;
     if !v.login.eq_ignore_ascii_case(user) {
@@ -372,14 +382,32 @@ fn github_whole(user: &str) -> Option<Vec<(Date, u8, u32)>> {
     let first = v.days.first()?.0;
     let since = format!("{:04}-{:02}-{:02}T00:00:00Z", first.y, first.m, first.d);
     let base = [("id", v.id.as_str()), ("since", since.as_str())];
-    let (mut at, mut more) = feeds::commits(&ask(feeds::COMMITS, &base)?)?;
-    // A repository with more commits than this in a year is written by a machine.
-    for _ in 0..200 {
-        let Some((repo, after)) = more.pop() else { break };
-        let (a, m) = feeds::commits(&ask(feeds::MORE_COMMITS, &[base[0], base[1], ("repo", &repo), ("after", &after)])?)?;
-        at.extend(a);
-        more.extend(m);
-    }
+    let commits = || {
+        let (mut at, mut more) = feeds::commits(&ask(feeds::COMMITS, &base)?)?;
+        // A repository with more commits than this in a year is written by a machine.
+        for _ in 0..200 {
+            let Some((repo, after)) = more.pop() else { break };
+            let (a, m) = feeds::commits(&ask(feeds::MORE_COMMITS, &[base[0], base[1], ("repo", &repo), ("after", &after)])?)?;
+            at.extend(a);
+            more.extend(m);
+        }
+        Some(at)
+    };
+    let opened = |query: &str| {
+        let (mut at, mut next) = feeds::opened(&ask(query, &[])?, first.at(0))?;
+        for _ in 0..200 {
+            let Some(after) = next else { break };
+            let (a, n) = feeds::opened(&ask(query, &[("after", &after)])?, first.at(0))?;
+            at.extend(a);
+            next = n;
+        }
+        Some(at)
+    };
+    let at: Vec<i64> = std::thread::scope(|s| {
+        let (pulls, issues) = (s.spawn(|| opened(feeds::PULLS)), s.spawn(|| opened(feeds::ISSUES)));
+        let commits = commits();
+        Some([commits?, pulls.join().ok()??, issues.join().ok()??].concat())
+    })?;
     let on: Vec<Date> = at.into_iter().map(|t| Date::of(to_local(t))).collect();
     feeds::add_commits(&mut v.days, &on);
     Some(v.days)
@@ -402,7 +430,14 @@ pub fn github(link: &Link, cfg: &smooth_core::config::Feeds, shown: Option<bool>
         if shown.is_none() {
             public();
         }
-        match private.then(|| github_whole(&user)).flatten() {
+        // Without an answer now, there may be one soon. The next regular look is an hour away.
+        let whole = || {
+            [0, 60, 300].into_iter().find_map(|wait| {
+                std::thread::sleep(Duration::from_secs(wait));
+                github_whole(&user)
+            })
+        };
+        match private.then(whole).flatten() {
             Some(days) => link.send(Msg::Github(user.clone(), days, true)),
             // Better the whole count of an hour ago than half of today's.
             None if shown == Some(false) => public(),
@@ -474,8 +509,24 @@ fn t3_files() -> Option<Vec<PathBuf>> {
 pub fn agents(link: &Link) {
     let link = link.clone();
     thread("agents", move || {
-        let rows = os::agents::root().and_then(|r| os::agents::read(&r));
-        link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
+        let root = os::agents::root();
+        let own = root.as_deref().and_then(os::agents::own_id).unwrap_or_default();
+        let rows = root.and_then(|r| os::agents::read(&r));
+        link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r, &own, ""))));
+    });
+}
+pub fn server(link: &Link, s: &Server) {
+    let (link, s) = (link.clone(), s.clone());
+    thread("server", move || {
+        let rows = os::servers::read(&s, os::agents::DAYS);
+        link.send(Msg::Server(s.id.clone(), rows.map(|r| smooth_core::agents::agents(&r, &s.id, &s.name))));
+    });
+}
+pub fn pair(link: &Link, p: Pairing) {
+    let link = link.clone();
+    thread("pair", move || {
+        let own = os::agents::root().and_then(|r| os::agents::own_id(&r));
+        link.send(Msg::Paired(os::servers::pair(&p, own.as_deref())));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.

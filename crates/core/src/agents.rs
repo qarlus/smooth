@@ -19,6 +19,8 @@ pub struct Row {
     pub request: String,
     /// Work that goes on after the run, as JSON.
     pub background: String,
+    /// When something last happened in it.
+    pub moved: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,11 +51,37 @@ impl Phase {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
+    /// The link that opens the thread, which is another one on each computer.
     pub id: String,
     pub title: String,
     pub project: String,
     pub run: String,
     pub phase: Phase,
+    /// The server it is on. Empty for this computer.
+    pub place: String,
+    pub moved: i64,
+}
+
+/// The address that shows a thread in T3 Code, whichever of the user's computers it is on.
+pub fn link(env: &str, thread: &str) -> String {
+    let e = crate::search::encode;
+    format!("t3code://threads/{}/{}", e(env), e(thread))
+}
+/// Where something may lead to: a page, or a thread in one of the ways T3 Code writes that down. A thread on its own is one of
+/// this computer, which T3 Code calls `own`.
+pub fn target(s: &str, own: &str) -> Option<String> {
+    let s = s.trim();
+    let plain = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~%".contains(&b));
+    if s.len() > 2000 || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    if let Some(t) = s.strip_prefix("t3code://threads/").or_else(|| s.strip_prefix("t3-thread://v2/")) {
+        return t.split_once('/').filter(|(e, t)| plain(e) && plain(t)).map(|(e, t)| format!("t3code://threads/{e}/{t}"));
+    }
+    if s.strip_prefix("https://").is_some_and(|r| !r.is_empty()) {
+        return Some(s.into());
+    }
+    (plain(s) && !own.is_empty()).then(|| link(own, s))
 }
 
 /// The same rules T3 Code itself goes by.
@@ -91,10 +119,11 @@ pub fn sorted(all: &[Agent]) -> Vec<&Agent> {
     v
 }
 
-/// The threads the user has started. When a helper of one of them waits, the thread does.
-pub fn agents(rows: &[Row]) -> Vec<Agent> {
-    let mut out: Vec<Agent> =
-        rows.iter().filter(|r| r.parent.is_empty()).map(|r| Agent { id: r.id.clone(), title: r.title.trim().into(), project: r.project.clone(), run: r.run.clone(), phase: phase(r) }).collect();
+/// The threads the user has started. When a helper of one of them waits, the thread does. `env` is what T3 Code calls the
+/// computer they are on, `place` what the user calls it.
+pub fn agents(rows: &[Row], env: &str, place: &str) -> Vec<Agent> {
+    let agent = |r: &Row| Agent { id: link(env, &r.id), title: r.title.trim().into(), project: r.project.clone(), run: r.run.clone(), phase: phase(r), place: place.into(), moved: r.moved };
+    let mut out: Vec<Agent> = rows.iter().filter(|r| r.parent.is_empty()).map(agent).collect();
     for r in rows.iter().filter(|r| !r.parent.is_empty()) {
         let asks = phase(r);
         if !asks.waits() {
@@ -108,7 +137,7 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
                 None => break,
             }
         }
-        if let Some(a) = out.iter_mut().find(|a| a.id == top.id && a.phase == Phase::Working) {
+        if let Some(a) = out.iter_mut().find(|a| a.id == link(env, &top.id) && a.phase == Phase::Working) {
             a.phase = asks;
         }
     }
@@ -130,9 +159,27 @@ pub fn news<'a>(was: &[Agent], now: &'a [Agent]) -> Vec<&'a Agent> {
         .collect()
 }
 
+/// The threads of all computers, the latest first.
+pub fn together<'a>(all: impl Iterator<Item = &'a Agent>) -> Vec<Agent> {
+    let mut v: Vec<Agent> = all.cloned().collect();
+    v.sort_by_key(|a| -a.moved);
+    // That they moved is no difference anybody sees.
+    v.iter_mut().for_each(|a| a.moved = 0);
+    v
+}
+/// What is left to tell of news that were held back: not what has gone on since. What matters most comes first.
+pub fn still<'a>(held: &[Agent], now: &'a [Agent]) -> Vec<&'a Agent> {
+    let mut v: Vec<_> = now.iter().filter(|a| held.iter().any(|h| h.id == a.id && h.run == a.run && h.phase == a.phase)).collect();
+    v.sort_by_key(|a| (!a.phase.waits(), a.phase != Phase::Failed));
+    v
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{agents as all_agents, *};
+    fn agents(rows: &[Row]) -> Vec<Agent> {
+        all_agents(rows, "e", "")
+    }
     fn row(id: &str, status: &str) -> Row {
         Row { id: id.into(), title: format!("{id} "), run: "1".into(), status: status.into(), ..Default::default() }
     }
@@ -171,7 +218,45 @@ mod tests {
     fn who_waits_comes_first() {
         let asks = Row { request: "command".into(), ..row("c", "running") };
         let all = agents(&[row("a", "completed"), row("b", "running"), asks, row("d", "failed")]);
-        assert_eq!(sorted(&all).iter().map(|a| a.id.as_str()).collect::<String>(), "cbad");
+        assert_eq!(sorted(&all).iter().map(|a| &a.id[a.id.len() - 1..]).collect::<String>(), "cbad");
+    }
+    #[test]
+    fn several_computers_make_one_list() {
+        let v = |id: &str, moved| Row { moved, ..row(id, "running") };
+        let (here, there) = (agents(&[v("a", 5), v("b", 1)]), all_agents(&[v("a", 3)], "box", "Box"));
+        let all = together(here.iter().chain(&there));
+        assert_eq!(all.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["t3code://threads/e/a", "t3code://threads/box/a", "t3code://threads/e/b"]);
+        assert_eq!((all[1].place.as_str(), all[1].moved), ("Box", 0));
+    }
+    #[test]
+    fn what_was_held_back() {
+        let asks = |id: &str| Row { request: "command".into(), ..row(id, "running") };
+        let held = agents(&[row("a", "completed"), row("b", "completed"), asks("c"), asks("d"), row("e", "failed")]);
+        // By now `b` works again and `d` has its answer.
+        let now = agents(&[row("a", "completed"), row("b", "running"), asks("c"), row("d", "running"), row("e", "failed"), row("f", "completed")]);
+        assert_eq!(still(&held, &now).iter().map(|a| a.title.as_str()).collect::<String>(), "cea");
+    }
+    #[test]
+    fn where_a_link_may_lead() {
+        for (s, to) in [
+            ("t3code://threads/e/t", Some("t3code://threads/e/t")),
+            ("t3-thread://v2/e/t", Some("t3code://threads/e/t")),
+            ("abc-1", Some("t3code://threads/own/abc-1")),
+            (" https://x.example/a?b=1 ", Some("https://x.example/a?b=1")),
+            ("https://", None),
+            ("http://x.example", None),
+            ("file:///c:/x.exe", None),
+            ("ms-settings:about", None),
+            ("t3code://pair/e", None),
+            ("t3code://threads/e", None),
+            ("t3code://threads/e/t/../x", None),
+            ("C:\\x.exe", None),
+            ("a b", None),
+            ("", None),
+        ] {
+            assert_eq!(target(s, "own").as_deref(), to, "{s}");
+        }
+        assert_eq!(target("abc", ""), None);
     }
     #[test]
     fn only_changes_are_news() {

@@ -292,7 +292,12 @@ pub fn body(ui: &mut Ui) {
             for (i, t) in st.todos.iter().enumerate() {
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                let s = ui.spot(hit, &t.text, 10.0, Act::TodoDone(i));
+                // One that leads somewhere is ticked off with its box, and opens with a click on the rest.
+                if t.link.is_some() {
+                    ui.spot(hit, &format!("{}: {}", tr("Open"), t.text), 10.0, Act::TodoOpen(i));
+                }
+                let tick = if t.link.is_some() { rect(hit.x, hit.y, 34.0, hit.h) } else { hit };
+                let s = ui.spot(tick, &t.text, 10.0, Act::TodoDone(i));
                 s.role = Role::Toggle(t.done);
                 r.cut_left(8.0);
                 let b = r.cut_left(20.0).center(18.0, 18.0);
@@ -304,6 +309,9 @@ pub fn body(ui: &mut Ui) {
                 }
                 r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::TodoDelete(i));
+                if t.link.is_some() {
+                    ui.p.icon(g::LINK, r.cut_right(22.0), 12.0, c.faint);
+                }
                 ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
             }
         }

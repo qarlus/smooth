@@ -182,9 +182,17 @@ impl App {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
+                self.act(Act::Url(id), at);
+            }
+            Act::TodoOpen(i) => {
+                // The list is a file others can write to.
+                if let Some(link) = self.st.todos.get(i).and_then(|t| smooth_core::agents::target(t.link.as_ref()?, "")) {
                     self.act(Act::Url(link), at);
                 }
+            }
+            Act::ServerForget(id) => {
+                smooth_platform::servers::forget(&id);
+                self.set(|c| c.feeds.servers.retain(|s| s.id != id));
             }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
@@ -523,12 +531,14 @@ impl App {
         Ok(match c {
             C::Status => self.remote_state().text(),
             C::Todos => remote::list(&self.st.todos),
-            C::TodoAdd { text, plain } => {
+            C::TodoAdd { text, plain, link } => {
+                let own = || smooth_platform::agents::root().and_then(|r| smooth_platform::agents::own_id(&r)).unwrap_or_default();
+                let link = link.map(|l| smooth_core::agents::target(&l, &own()).ok_or(format!("not a thread of T3 Code or an https address: \"{l}\""))).transpose()?;
                 let today = self.st.today();
                 let e = if plain { quickadd::Entry { title: text, day: today, minutes: None } } else { quickadd::parse(&text, today).ok_or("that is only a time, not something to do")? };
                 match e.minutes {
                     None => {
-                        self.st.todos.push(Todo { text: e.title.clone(), done: false, day: e.day });
+                        self.st.todos.push(Todo { text: e.title.clone(), done: false, day: e.day, link });
                         self.todos_changed();
                         format!("Added to the list: {}. {}", self.st.todos.len(), e.title)
                     }
@@ -583,6 +593,10 @@ impl App {
                 self.set(|c| c.alerts.do_not_disturb = on);
                 format!("Do not disturb is {}", if on { "on" } else { "off" })
             }
+            C::Say { title, body } if self.held.said.len() < 20 && self.quiet() && !self.st.cfg.alerts.do_not_disturb => {
+                self.held.said.push((title, body));
+                "Shown when focus is over".into()
+            }
             // Someone who does not want to be disturbed is not.
             C::Say { .. } if self.quiet() => return Err("not shown: focus or do not disturb is on".into()),
             C::Say { title, body } => {
@@ -618,7 +632,7 @@ impl App {
                 let day = if f == Field::Agenda && e.day == today { self.st.day } else { e.day };
                 match (f, e.minutes) {
                     (Field::Todo, None) => {
-                        self.st.todos.push(Todo { text: e.title, done: false, day });
+                        self.st.todos.push(Todo { text: e.title, done: false, day, link: None });
                         self.todos_changed();
                     }
                     (_, m) => {
@@ -669,6 +683,19 @@ impl App {
                 self.after(Tick::Limits, 0);
                 self.dirty |= topic::VIEW;
             }
+            Field::Server => {
+                if text.is_empty() || self.st.pairing {
+                    return;
+                }
+                let Some(p) = smooth_core::servers::pairing(&text) else {
+                    return self.say(tr("That is not a pairing link"), tr("In T3 Code it is under Settings → Sharing & access"));
+                };
+                clear(self);
+                self.set_field(None);
+                self.st.pairing = true;
+                self.dirty |= topic::VIEW;
+                jobs::pair(&self.link, p);
+            }
             Field::Town => {
                 if let Some(t) = self.st.towns.first().cloned() {
                     clear(self);
@@ -707,7 +734,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Floor => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -717,6 +744,13 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Floor => {
+                if let Some(n) = smooth_core::usage::sum(&t) {
+                    self.set(|c| c.ai.floor = n);
+                }
+                self.st.drafts.insert(f, TextBox::new(&crate::views::settings::floor(self.st.cfg.ai.floor)));
+                self.dirty |= topic::EDIT;
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

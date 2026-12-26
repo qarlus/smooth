@@ -14,6 +14,8 @@ pub struct Window {
     pub length: i64,
     /// What is left in words, when that is an amount and not a share.
     pub left: Option<String>,
+    /// The same as a number, when it is money.
+    pub money: Option<f64>,
 }
 
 /// One account somewhere.
@@ -46,6 +48,38 @@ pub fn turn(was: f32, is: f32) -> Option<Turn> {
         (true, false) if is < was / 2.0 => Some(Turn::Fresh),
         _ => None,
     }
+}
+
+/// A sum the user typed: `5`, `$2.50`, `2,50`. Nothing at all is 0, for never.
+pub fn sum(s: &str) -> Option<f64> {
+    let s = s.trim().trim_start_matches(['$', '€', '£', '¥']).trim();
+    if s.is_empty() {
+        return Some(0.0);
+    }
+    let plain = s.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',');
+    s.replace(',', ".").parse().ok().filter(|n: &f64| plain && *n <= 1e6)
+}
+/// The balances below `floor` that have not been told about, which `told` remembers until they are filled up again.
+pub fn low<'a>(plans: impl Iterator<Item = &'a Plan>, floor: f64, told: &mut Vec<String>) -> Vec<(&'a str, &'a Window)> {
+    let mut news = vec![];
+    for p in plans {
+        for w in &p.windows {
+            let Some(n) = w.money else { continue };
+            let id = format!("{} {}", p.id, w.label);
+            let known = told.iter().position(|t| *t == id);
+            match (n < floor, known) {
+                (true, None) => {
+                    told.push(id);
+                    news.push((p.name.as_str(), w));
+                }
+                (false, Some(i)) => {
+                    told.remove(i);
+                }
+                _ => {}
+            }
+        }
+    }
+    news
 }
 
 impl Window {
@@ -155,7 +189,7 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     let limits = v.get("rate_limits")?;
     let win = |k: &str, length: i64| {
         let w = limits.get(k)?;
-        Some(Window { label: String::new(), used: num(w, &["used_percentage"])? as f32, resets_at: secs(num(w, &["resets_at"])?), length, left: None })
+        Some(Window { label: String::new(), used: num(w, &["used_percentage"])? as f32, resets_at: secs(num(w, &["resets_at"])?), length, left: None, money: None })
     };
     let windows: Vec<_> = [win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)].into_iter().flatten().collect();
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
@@ -171,7 +205,7 @@ pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
             let Some(w) = limits.get(k).filter(|w| w.is_object()) else { continue };
             let long = num(w, &["window_minutes"]).map(|m| length(Some(m))).unwrap_or(if k == "primary" { 5 * 3600 } else { 7 * DAY });
             let resets_at = num(w, &["resets_at", "resetsAt", "reset_at"]).map(secs).or_else(|| num(w, &["resets_in_seconds"]).map(|t| seen + secs(t)))?;
-            windows.push(Window { label: String::new(), used: num(w, &["used_percent", "usedPercent"])? as f32, resets_at, length: long, left: None });
+            windows.push(Window { label: String::new(), used: num(w, &["used_percent", "usedPercent"])? as f32, resets_at, length: long, left: None, money: None });
         }
         (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare: 0 })
     })
@@ -197,6 +231,7 @@ pub fn t3(json: &str) -> Option<Plan> {
                 resets_at: w.get("resetsAt").and_then(moment).unwrap_or(0),
                 length: length(num(w, &["windowDurationMins"])),
                 left: None,
+                money: None,
             })
         })
         .collect();
@@ -245,6 +280,7 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
                 resets_at: w.get("resets_at").and_then(moment).unwrap_or(0),
                 length: length(num(w, &["minutes"])),
                 left: None,
+                money: None,
             })
         };
         let windows: Vec<_> = v.get("windows")?.as_array()?.iter().filter_map(one).collect();
@@ -257,6 +293,14 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_low_balance_is_told_once() {
+        let plan = |n: f64| [Plan { id: "a".into(), name: "A".into(), windows: vec![Window { money: Some(n), ..Default::default() }, win(99.0, 0, 0)], ..Default::default() }];
+        let mut told = vec![];
+        let mut look = |n: f64, floor: f64| low(plan(n).iter(), floor, &mut told).len();
+        assert_eq!([look(9.0, 5.0), look(4.99, 5.0), look(3.0, 5.0), look(5.0, 5.0), look(-1.0, 5.0), look(-1.0, 0.0), look(4.0, 0.0), look(4.0, 5.0)], [0, 1, 0, 0, 1, 0, 0, 1]);
+        assert_eq!([sum("5"), sum("$2.50"), sum("2,50"), sum(" "), sum("-1"), sum("five"), sum("inf")], [Some(5.0), Some(2.5), Some(2.5), Some(0.0), None, None, None]);
+    }
     fn win(used: f32, resets_at: i64, length: i64) -> Window {
         Window { used, resets_at, length, ..Default::default() }
     }

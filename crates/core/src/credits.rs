@@ -87,7 +87,7 @@ fn money(n: f64, sign: &str) -> Window {
         n if n < 1.0 => 95.0,
         _ => 0.0,
     };
-    Window { used, left: Some(format!("{}{sign}{whole}", if n < 0.0 { "-" } else { "" })), ..Default::default() }
+    Window { used, left: Some(format!("{}{sign}{whole}", if n < 0.0 { "-" } else { "" })), money: Some(n), ..Default::default() }
 }
 /// So many credits, of which there were `of` at the start, if that is known.
 fn count(left: f64, of: f64) -> Window {
@@ -99,7 +99,7 @@ fn count(left: f64, of: f64) -> Window {
     Window { used, left: Some(grouped(left.max(0.0))), ..Default::default() }
 }
 fn share(label: &str, used: f64, resets_at: i64, length: i64) -> Window {
-    Window { label: label.into(), used: used.clamp(0.0, 100.0) as f32, resets_at, length, left: None }
+    Window { label: label.into(), used: used.clamp(0.0, 100.0) as f32, resets_at, length, left: None, money: None }
 }
 fn at(v: &Value, k: &str) -> i64 {
     v.get(k).and_then(moment).unwrap_or(0)

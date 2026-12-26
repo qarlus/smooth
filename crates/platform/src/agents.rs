@@ -24,6 +24,8 @@ pub fn stamp(root: &Path) -> Option<(u64, SystemTime)> {
     Some((m.len(), m.modified().ok()?))
 }
 
+/// How far back threads are of interest.
+pub const DAYS: i64 = 2;
 /// Only what has moved in the last days, and of a conversation nothing but its title.
 const THREADS: &CStr = c"
 SELECT t.thread_id, t.title,
@@ -35,7 +37,8 @@ SELECT t.thread_id, t.title,
   (SELECT q.kind FROM orchestration_v2_projection_runtime_requests q
     WHERE q.thread_id = t.thread_id AND q.status = 'pending' ORDER BY q.created_at DESC LIMIT 1),
   (SELECT json_extract(p.payload_json, '$.pendingBackgroundTasks') FROM orchestration_v2_projection_provider_threads p
-    WHERE p.provider_thread_id = t.active_provider_thread_id)
+    WHERE p.provider_thread_id = t.active_provider_thread_id),
+  strftime('%s', t.updated_at)
 FROM orchestration_v2_projection_threads t
 LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = (
   SELECT l.run_id FROM orchestration_v2_projection_runs l
@@ -46,17 +49,15 @@ ORDER BY t.updated_at DESC";
 
 /// `None` when there is no such database, or one of a version this does not understand.
 pub fn read(root: &Path) -> Option<Vec<Row>> {
-    let rows = Db::open(&database(root))?.rows(THREADS, 2)?;
+    let rows = Db::open(&database(root))?.rows(THREADS, DAYS)?;
     let row = |v: Vec<String>| {
-        let [id, title, project, parent, run, status, queued, request, background] = <[String; 9]>::try_from(v).ok()?;
-        Some(Row { id, title, project, parent, run, status, queued: queued == "1", request, background })
+        let [id, title, project, parent, run, status, queued, request, background, moved] = <[String; 10]>::try_from(v).ok()?;
+        Some(Row { id, title, project, parent, run, status, queued: queued == "1", request, background, moved: moved.parse().unwrap_or(0) })
     };
     rows.into_iter().map(row).collect()
 }
 
-/// The address that shows a thread in T3 Code.
-pub fn link(root: &Path, thread: &str) -> Option<String> {
-    let env = std::fs::read_to_string(root.join(r"userdata\environment-id")).ok()?;
-    let e = smooth_core::search::encode;
-    Some(format!("t3code://threads/{}/{}", e(env.trim()), e(thread)))
+/// Who T3 Code on this computer is among all those the user has.
+pub fn own_id(root: &Path) -> Option<String> {
+    std::fs::read_to_string(root.join(r"userdata\environment-id")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }

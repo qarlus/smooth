@@ -111,6 +111,10 @@ pub enum Field {
     Limits,
     /// The key of a service, see `State::key_for`.
     Key,
+    /// A link that connects a server with T3 Code.
+    Server,
+    /// How low a balance may fall.
+    Floor,
     Name,
     Font,
     Filter,
@@ -121,7 +125,7 @@ pub enum Field {
 impl Field {
     /// Neither shown nor copied nor read out.
     pub fn secret(self) -> bool {
-        matches!(self, Field::WifiPassword | Field::Key)
+        matches!(self, Field::WifiPassword | Field::Key | Field::Server)
     }
 }
 
@@ -189,6 +193,9 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
+    /// Show what a to-do is about.
+    TodoOpen(usize),
+    ServerForget(String),
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
@@ -282,7 +289,28 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
+    /// All of them.
+    Threads,
     Update,
+}
+
+/// T3 Code on another computer.
+#[derive(Clone, Debug)]
+pub struct Away {
+    pub id: String,
+    /// Its threads, once they are known and as long as they can be believed.
+    pub agents: Option<Vec<Agent>>,
+    pub trouble: Option<os::servers::Trouble>,
+    /// How often in a row it did not answer.
+    pub missed: u32,
+    /// A question is on its way.
+    pub asked: bool,
+    pub next: Instant,
+}
+impl Away {
+    pub fn new(id: &str) -> Away {
+        Away { id: id.into(), agents: None, trouble: None, missed: 0, asked: false, next: Instant::now() }
+    }
 }
 
 /// What is known about new versions.
@@ -392,8 +420,12 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
-    /// The threads of T3 Code, once they are known.
+    /// The threads of T3 Code, once they are known: those on this computer, and together with those on servers.
+    pub here: Option<Vec<Agent>>,
     pub agents: Option<Vec<Agent>>,
+    pub away: Vec<Away>,
+    /// A server is being connected.
+    pub pairing: bool,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -458,7 +490,10 @@ impl State {
             names: Default::default(),
             active: 0,
             attention: Default::default(),
+            here: None,
             agents: None,
+            away: vec![],
+            pairing: false,
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
@@ -628,6 +663,11 @@ impl State {
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.name.starts_with("T3 Code"))
+    }
+    /// The name of a server that has not told what its agents do, and why.
+    pub fn silent(&self) -> Option<(&str, os::servers::Trouble)> {
+        let name = |id: &str| self.cfg.feeds.servers.iter().find(|s| s.id == id).map(|s| s.name.as_str());
+        self.away.iter().find_map(|a| Some((name(&a.id)?, a.trouble.filter(|_| a.agents.is_none())?)))
     }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {

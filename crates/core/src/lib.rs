@@ -15,6 +15,7 @@ pub mod release;
 pub mod remote;
 pub mod removal;
 pub mod search;
+pub mod servers;
 pub mod stash;
 pub mod store;
 pub mod tasks;

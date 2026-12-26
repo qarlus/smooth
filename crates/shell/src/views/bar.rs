@@ -3,7 +3,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
-use smooth_core::agents::Phase;
+use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
@@ -116,6 +116,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                     match &t.to {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
+                        To::Threads => Act::Open(What::Widget(Island::T3)),
                         To::Update => Act::Open(What::Update),
                     },
                 )
@@ -534,10 +535,20 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
 pub fn agents_line(st: &State) -> (String, bool) {
     let n = |f: fn(Phase) -> bool| st.agents.iter().flatten().filter(|a| f(a.phase)).count() as u64;
     match (n(Phase::waits), n(|p| p == Phase::Working)) {
+        // Nobody knows what goes on there.
+        (0, 0) if st.silent().is_some() => (tr("No answer").into(), false),
         (0, 0) => (tr("All quiet").into(), false),
         (0, w) => (plural(w, "working", "working", ["pracuje", "pracują", "pracuje"]), false),
         (w, _) => (plural(w, "waiting", "waiting", ["czeka", "czekają", "czeka"]), true),
     }
+}
+/// How many of them wait, have failed and are done.
+pub fn counted(all: &[Agent]) -> Vec<String> {
+    let n = |f: fn(Phase) -> bool| Some(all.iter().filter(|a| f(a.phase)).count() as u64).filter(|n| *n > 0);
+    let waiting = n(Phase::waits).map(|n| plural(n, "waiting", "waiting", ["czeka", "czekają", "czeka"]));
+    let failed = n(|p| p == Phase::Failed).map(|n| plural(n, "failed", "failed", ["z błędem", "z błędem", "z błędem"]));
+    let done = n(|p| p == Phase::Done).map(|n| plural(n, "finished", "finished", ["gotowy", "gotowe", "gotowych"]));
+    [waiting, failed, done].into_iter().flatten().collect()
 }
 /// What an agent is up to.
 pub fn doing(p: Phase) -> &'static str {

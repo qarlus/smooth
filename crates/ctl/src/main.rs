@@ -17,6 +17,7 @@ fn main() {
         "version" | "--version" => return print(&format!("{APP} {}", env!("CARGO_PKG_VERSION"))),
         _ => {}
     }
+    let args = remote::from_thread(args, &std::env::var("T3CODE_THREAD_ID").unwrap_or_default());
     let question = serde_json::Value::from(args).to_string();
     let (line, code) = match pipe::ask(&remote::pipe(&util::data_dir().to_string_lossy()), &question) {
         Ok(line) => {

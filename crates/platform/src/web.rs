@@ -29,7 +29,18 @@ pub fn get(url: &str) -> Result<String> {
 }
 /// With a header line, which goes to that address and nowhere else.
 pub fn get_with(url: &str, header: &str) -> Result<String> {
-    ask(url, header, LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
+    ask(url, header, None, LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+/// Ask a server the user has chosen, or send it a form. One on their own network may have no certificate; which addresses that
+/// is true for was decided when it was added.
+pub fn call(url: &str, headers: &str, form: Option<&str>) -> Result<String> {
+    // Never empty, so that nothing is sent on to another address.
+    let headers = if headers.is_empty() { "Accept: application/json" } else { headers };
+    ask(url, headers, Some(form.unwrap_or_default()), LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+/// The server does not know who asks, or does not want to talk to them.
+pub fn refused(e: &Error) -> bool {
+    [400, 401, 403].iter().any(|c| e.code() == status(*c))
 }
 /// The server has answered that there is no such thing.
 pub fn missing(e: &Error) -> bool {
@@ -41,15 +52,17 @@ fn status(code: u32) -> HRESULT {
 
 /// Not more than about `limit` bytes. `so_far` hears how many there are.
 pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
-    ask(url, "", limit, so_far)
+    ask(url, "", None, limit, so_far)
 }
-fn ask(url: &str, header: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+/// `form`: for a server of the user's own. What is in it is sent, unless it is empty.
+fn ask(url: &str, header: &str, form: Option<&str>, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         let mut u = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, ..Default::default() };
         WinHttpCrackUrl(&wide, 0, &mut u)?;
-        // Nothing the shell fetches has a reason to travel unencrypted.
-        if u.nScheme != WINHTTP_INTERNET_SCHEME_HTTPS {
+        // Nothing else the shell fetches has a reason to travel unencrypted.
+        let secure = u.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS;
+        if !secure && form.is_none() {
             return Err(E_INVALIDARG.into());
         }
         let host = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszHostName.0, u.dwHostNameLength as usize));
@@ -58,14 +71,23 @@ fn ask(url: &str, header: &str, limit: usize, mut so_far: impl FnMut(usize)) -> 
         let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
         WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
         // No compression: with it, reading fails on some machines, and the documents are small.
+        let body = form.unwrap_or_default().as_bytes();
         let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
-        let r = Handle::new(WinHttpOpenRequest(c.0, w!("GET"), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        let r = Handle::new(WinHttpOpenRequest(
+            c.0,
+            if body.is_empty() { w!("GET") } else { w!("POST") },
+            &path,
+            None,
+            None,
+            std::ptr::null(),
+            if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) },
+        ))?;
         let header: Vec<u16> = header.encode_utf16().collect();
         if !header.is_empty() {
             // A key must not follow to wherever the server points.
             WinHttpSetOption(Some(r.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()))?;
         }
-        WinHttpSendRequest(r.0, (!header.is_empty()).then_some(&header[..]), None, 0, 0, 0)?;
+        WinHttpSendRequest(r.0, (!header.is_empty()).then_some(&header[..]), (!body.is_empty()).then_some(body.as_ptr() as _), body.len() as u32, body.len() as u32, 0)?;
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
         let (mut code, mut n) = (0u32, 4u32);
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;

@@ -59,7 +59,8 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 
 **Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
 permission, and a click opens that thread. Off until you switch it on under *Notifications*. The *T3 Code* island shows how many wait or work, and
-opens a list of all recent threads.
+opens a list of all recent threads. Threads on other computers are there too once you add each of them under *Settings → Weather and accounts*, with a
+pairing link from *Settings → Sharing & access* in its T3 Code (or `t3 pair` in a terminal there). During focus the news wait, and come as one summary at the end.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
@@ -151,8 +152,9 @@ else talks to the network only once you switch it on:
 |---|---|
 | New versions | nothing about you or your computer, to [GitHub](https://github.com/qarlus/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
-| GitHub activity | your public contributions page, once you enter a user name. If the GitHub CLI is signed in as that user, it is asked for your commits in private repositories too; *Settings → Weather and accounts* has a switch |
+| GitHub activity | your public contributions page, once you enter a user name. If the GitHub CLI is signed in as that user, it is asked for your commits, pull requests and issues in private repositories too; *Settings → Weather and accounts* has a switch |
 | API credits | the key you add or connect, to the service it belongs to |
+| T3 Code on other computers | a question for the list of threads, every 10 to 30 seconds, to the servers you add. Smooth may read there and nothing else |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
 
@@ -182,6 +184,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 
 ```
 smoothctl todo add "Dentist tomorrow 3pm"     the same as typing it in the home panel
+smoothctl todo add --link https://… "Read this"   a click on it opens the link
 smoothctl todo done dentist
 smoothctl focus 45m                           and: focus stop
 smoothctl timer 10m
@@ -190,7 +193,7 @@ smoothctl say "Build done" "All tests pass"
 smoothctl --json status
 ```
 
-`smoothctl help` lists the rest. It ends with 0 when it was done, 1 when it was not, and 2 when Smooth cannot be reached. To teach it to the agents
+A to-do added from a thread of T3 Code on this computer opens that thread. `smoothctl help` lists the rest. It ends with 0 when it was done, 1 when it was not, and 2 when Smooth cannot be reached. To teach it to the agents
 of T3 Code, Claude Code or Codex, copy [`skills/smooth`](skills/smooth) to their folder of skills, such as `~/.claude/skills` or `~/.codex/skills`.
 
 A program can also ask directly. Open the named pipe `\\.\pipe\Smooth-` followed by the data folder, with a `-` for every `\` and `:`

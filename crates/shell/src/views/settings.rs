@@ -9,6 +9,7 @@ use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
+use smooth_platform::servers::Trouble;
 use std::rc::Rc;
 
 pub const W: f32 = 880.0;
@@ -411,6 +412,11 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
         }
         Page::Feeds => {
+            // Those who use it look for it here, for the others it comes last.
+            let t3 = st.found.t3.is_some() || !cfg.feeds.servers.is_empty() || cfg.bar.order.contains(&Island::T3);
+            if t3 {
+                servers(l);
+            }
             l.section(tr("Weather"));
             match &cfg.weather.town {
                 Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),
@@ -439,6 +445,9 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows the contributions of this user"), Field::Github, tr("User name"));
             l.toggle(tr("Count private repositories"), tr("When the GitHub CLI (gh) is signed in as this user"), cfg.feeds.github_private, |c| c.feeds.github_private ^= true);
+            if !t3 {
+                servers(l);
+            }
         }
         Page::Privacy => {
             l.section(tr("What stays here"));
@@ -472,12 +481,44 @@ fn rows(l: &mut List, p: Page) {
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
 /// Services that are paid in advance. The connected ones come first, then those whose key is here already.
+/// The sum as it stands in its field.
+pub fn floor(n: f64) -> String {
+    match n {
+        n if n <= 0.0 => String::new(),
+        n if n.fract() == 0.0 => format!("{n:.0}"),
+        n => format!("{n:.2}"),
+    }
+}
+fn servers(l: &mut List) {
+    let st = l.ui.st;
+    l.section(tr("T3 Code on other computers"));
+    l.note(tr("Smooth may see the threads there and change nothing. To end that, also remove it in T3 Code on that computer."));
+    for s in &st.cfg.feeds.servers {
+        let a = st.away.iter().find(|a| a.id == s.id);
+        let sub = match a.map(|a| (a.trouble, a.agents.is_some())) {
+            None => tr("Add the T3 Code island or turn on its notifications to see it"),
+            Some((Some(Trouble::Ended), _)) => tr("The connection has ended. Add it again with a new link"),
+            Some((Some(_), _)) => tr("No answer"),
+            Some((None, true)) => tr("Connected"),
+            Some((None, false)) => tr("Asking…"),
+        };
+        l.button(&s.name, sub, tr("Remove"), Act::ServerForget(s.id.clone()));
+    }
+    if st.pairing {
+        l.button(tr("Add a server"), tr("Asking…"), tr("Cancel"), Act::None);
+    } else {
+        l.field(tr("Add a server"), tr("A pairing link from its T3 Code: Settings → Sharing & access"), Field::Server, "https://…/pair#token=…");
+    }
+}
 fn credits(l: &mut List) {
     let st = l.ui.st;
     let on = |id: &str| st.cfg.ai.credits.iter().any(|c| c == id);
     let key = |id: &str| st.found.keys.iter().find(|k| k.0 == id).map(|k| k.1);
     l.section(tr("API credits"));
     l.note(tr("A key goes to its own service and to nobody else. Windows keeps it, in the Credential Manager."));
+    if !st.cfg.ai.credits.is_empty() {
+        l.field(tr("Tell me when a balance falls below"), tr("For API credits that are money; empty for never"), Field::Floor, tr("Never"));
+    }
     let mut all: Vec<_> = smooth_core::credits::SERVICES.iter().collect();
     all.sort_by_key(|s| (!on(s.id), key(s.id).is_none()));
     for s in all {

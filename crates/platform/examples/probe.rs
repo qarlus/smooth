@@ -19,13 +19,28 @@ fn main() {
                 let root = agents::root().unwrap();
                 match agents::read(&root) {
                     Some(rows) => {
-                        let all = smooth_core::agents::agents(&rows);
-                        println!("{} threads, link: {}", all.len(), all.first().and_then(|a| agents::link(&root, &a.id)).is_some());
+                        let all = smooth_core::agents::agents(&rows, &agents::own_id(&root).unwrap_or_default(), "");
+                        println!("{} threads", all.len());
                         all.iter().for_each(|a| println!("{:?} {}", a.phase, a.title));
                     }
                     None => println!("cannot be read"),
                 }
             }
+            // A pairing link: connects, looks and forgets again.
+            link if link.contains("token") => match servers::pair(&smooth_core::servers::pairing(link).unwrap(), None) {
+                Ok(s) => {
+                    println!("{} at {}", s.name, s.address);
+                    for _ in 0..2 {
+                        let rows = servers::read(&s, agents::DAYS).map(|r| smooth_core::agents::agents(&r, &s.id, &s.name));
+                        println!("{:#?} after {:?}", rows, t.elapsed());
+                    }
+                    if std::env::var_os("KEEP").is_none() {
+                        servers::forget(&s.id);
+                        println!("then {:?}", servers::read(&s, 1).err());
+                    }
+                }
+                Err(e) => println!("{e:?}"),
+            },
             "sys" => {
                 println!("{:?}", util::system_look());
                 for m in util::monitors() {

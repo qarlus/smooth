@@ -9,6 +9,7 @@ use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
+use smooth_platform::servers::Trouble;
 use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
@@ -33,7 +34,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
-            Island::T3 => (404.0, (PAD * 2.0 + 34.0 + if threads(st) == 0 { 160.0 } else { threads(st) as f32 * THREAD } + 46.0).min(max).min(620.0)),
+            Island::T3 => (
+                404.0,
+                (PAD * 2.0 + 34.0 + if threads(st) == 0 { 160.0 } else { threads(st) as f32 * THREAD } + if threads(st) > 0 && st.silent().is_some() { 24.0 } else { 0.0 } + 46.0).min(max).min(620.0),
+            ),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
@@ -405,6 +409,12 @@ const THREAD: f32 = 50.0;
 fn threads(st: &State) -> usize {
     st.agents.as_ref().map_or(0, |a| a.len())
 }
+fn why_silent(t: Trouble) -> &'static str {
+    match t {
+        Trouble::Ended => tr("The connection has ended"),
+        _ => tr("No answer"),
+    }
+}
 /// The threads of T3 Code that moved lately.
 fn t3(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
@@ -412,11 +422,31 @@ fn t3(ui: &mut Ui, mut a: Rect) {
     a.cut_top(4.0);
     let foot = a.cut_bottom(36.0);
     a.cut_bottom(10.0);
+    let mut buttons = vec![];
     if let Some(app) = st.t3() {
-        ui.button(foot, None, tr("Open T3 Code"), Kind::Normal, Act::App(app.id.clone()));
+        buttons.push((tr("Open T3 Code"), Act::App(app.id.clone())));
+    }
+    if st.cfg.feeds.servers.is_empty() {
+        buttons.push((tr("Add a server"), Act::Open(What::Settings(Page::Feeds))));
+    }
+    if !buttons.is_empty() {
+        let n = buttons.len();
+        for (r, (name, act)) in foot.columns(n, 8.0).into_iter().zip(buttons) {
+            ui.button(r, None, name, Kind::Normal, act);
+        }
+    }
+    let silent = st.silent().map(|(name, t)| format!("{name}: {}", why_silent(t)));
+    if let Some(s) = silent.as_ref().filter(|_| threads(st) > 0) {
+        ui.text(s, a.cut_bottom(24.0), 12.0, 400, ui.c.warn);
     }
     if threads(st) == 0 {
-        let why = if st.agents.is_none() { tr("T3 Code cannot be read") } else { tr("No threads in the last days") };
+        let why = if let Some(s) = &silent {
+            s
+        } else if st.agents.is_none() {
+            tr("T3 Code cannot be read")
+        } else {
+            tr("No threads in the last days")
+        };
         return ui.empty(a, g::CODE, why, "");
     }
     ui.out.body = Some((a, threads(st) as f32 * THREAD));
@@ -435,7 +465,7 @@ fn t3_threads(ui: &mut Ui, mut a: Rect) {
         };
         ui.p.circle(r.x + 17.0, r.cy(), 4.0, color);
         let state = if t.phase == Phase::Idle { tr("Stopped") } else { doing(t.phase) };
-        let sub = [state, t.project.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let sub = [state, &t.project, &t.place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let q = rect(r.x + 33.0, r.y, r.w - 45.0, r.h);
         ui.text(&t.title, rect(q.x, q.y + 5.0, q.w, 19.0), 13.0, 600, c.text);
         ui.text(&sub, rect(q.x, q.y + 24.0, q.w, 16.0), 11.5, 400, if t.phase.waits() { c.warn } else { c.dim });

@@ -285,6 +285,8 @@ pub struct Feeds {
     pub github_private: bool,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// Other computers with T3 Code.
+    pub servers: Vec<crate::servers::Server>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -301,6 +303,8 @@ pub struct Ai {
     pub count: Count,
     pub detail: Detail,
     pub warn: bool,
+    /// Tell when a balance falls below this much money; 0 for never.
+    pub floor: f64,
     /// By account. For the others see `usage::seats`.
     pub accounts: BTreeMap<String, Seat>,
 }
@@ -389,13 +393,13 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), github_private: true, calendars: vec![], clipboard: true }
+        Self { github: String::new(), github_private: true, calendars: vec![], clipboard: true, servers: vec![] }
     }
 }
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], credits: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, codex: true, sources: vec![], credits: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, floor: 0.0, accounts: BTreeMap::new() }
     }
 }
 impl Ai {

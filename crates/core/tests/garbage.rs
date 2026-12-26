@@ -71,6 +71,29 @@ fn network_answers() {
 }
 
 #[test]
+fn servers() {
+    feed(
+        &["https://box.example.com:8443/pair#token=A%2BB", "https://app.t3.codes/pair?host=https%3A%2F%2Fbox&label=x#token=ABC", "t3code://pair?pairingUrl=https%3A%2F%2Fbox%2Fpair%23token%3DABC"],
+        |t| {
+            // Whatever comes in, a code never travels unencrypted to somewhere far away.
+            if let Some(p) = servers::pairing(t) {
+                assert!(p.address.ends_with('/') && (p.address.starts_with("https://") || p.address.starts_with("http://")));
+            }
+        },
+    );
+    feed(
+        &[
+            r#"{"threads":[{"id":"a","projectId":"p","title":"x","updatedAt":"2026-12-26T10:00:00.000Z","activityRunStatus":"running","lineage":{"parentThreadId":"a","relationshipToParent":"subagent"},"pendingBackgroundTasks":[{"taskId":"x","kind":"subagent"}]}],"projects":[{"id":"p","title":"P"}]}"#,
+        ],
+        |t| drop(servers::threads(t, 1_798_000_000, 2).map(|r| agents::agents(&r, "e", "x"))),
+    );
+    feed(&["t3code://threads/a/b", "t3-thread://v2/a/b", "https://x.example/a"], |t| {
+        let to = agents::target(t, "own");
+        assert!(to.is_none_or(|l| l.starts_with("https://") || l.starts_with("t3code://threads/")));
+    });
+}
+
+#[test]
 fn releases() {
     feed(
         &[

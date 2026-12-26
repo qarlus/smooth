@@ -3,6 +3,25 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.101
+
+### New
+
+- The T3 Code island, its list and the pill also show threads on your servers, and a click opens them. Add each server once under Settings →
+  Weather and accounts, with a pairing link from its T3 Code. Smooth can only look at the threads there.
+- What agents have to say during focus waits, and comes as one summary when focus is over. The same goes for messages from `smoothctl`.
+- A to-do can lead somewhere: one that an agent in T3 Code adds opens its thread, and `smoothctl todo add --link` takes any other thread or
+  page. The box ticks it off.
+- A message when an API balance falls below an amount you choose, under Settings → AI limits.
+
+### Better
+
+- GitHub activity counts pull requests and issues in private repositories too, those of organizations included. Until now it was only commits.
+
+### Fixed
+
+- One lost answer from GitHub no longer hides all private work for an hour.
+
 ## 0.5.100
 
 Smooth 0.5.0 with these additions.

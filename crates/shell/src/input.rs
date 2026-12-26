@@ -743,7 +743,7 @@ impl App {
                         self.dirty |= topic::EDIT;
                         self.edited(f);
                     }
-                    Some(Field::WifiPassword | Field::Key) => {
+                    Some(Field::WifiPassword | Field::Key | Field::Server) => {
                         self.set_field(None);
                         self.forget_password();
                         self.dirty |= topic::VIEW;

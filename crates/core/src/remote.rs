@@ -11,6 +11,8 @@ pub const HELP: &str = "smoothctl [--json] command
   todo                     the to-do list
   todo add TEXT            add to it; with a time in it (\"Dentist tomorrow 3pm\") it goes to the calendar
   todo add --plain TEXT    add it word for word, whatever days and times it mentions
+  todo add --link LINK TEXT  a click on it opens LINK: a thread of T3 Code or an https address.
+                           Inside T3 Code, a to-do leads to the thread it was added from by itself
   todo done WHICH          tick it off; WHICH is its number in the list, or a part of its text
   todo undo WHICH          not done after all
   todo remove WHICH        delete it
@@ -19,7 +21,7 @@ pub const HELP: &str = "smoothctl [--json] command
   timer TIME               an ordinary timer; there is one timer, so a new one takes its place
   timer pause | resume | stop
   dnd on | off             do not disturb
-  say TITLE [TEXT]         show a message in the pill
+  say TITLE [TEXT]         show a message in the pill, or once focus is over
   help, version
 
 --json prints the whole answer: {\"ok\", \"text\", \"state\"}.
@@ -32,6 +34,7 @@ pub enum Command {
     TodoAdd {
         text: String,
         plain: bool,
+        link: Option<String>,
     },
     /// Tick off, or take the tick away.
     TodoDone(String, bool),
@@ -59,8 +62,7 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
     Ok(match &words[..] {
         ["status"] => Command::Status,
         ["todo"] | ["todo", "list"] => Command::Todos,
-        ["todo", "add", "--plain", t @ ..] => Command::TodoAdd { text: some(t, "the text")?, plain: true },
-        ["todo", "add", t @ ..] => Command::TodoAdd { text: some(t, "the text")?, plain: false },
+        ["todo", "add", t @ ..] => add(t)?,
         ["todo", "done", t @ ..] => Command::TodoDone(some(t, "which to-do")?, true),
         ["todo", "undo", t @ ..] => Command::TodoDone(some(t, "which to-do")?, false),
         ["todo", "remove", t @ ..] => Command::TodoRemove(some(t, "which to-do")?),
@@ -76,6 +78,30 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
         ["say", title, body @ ..] if !title.is_empty() => Command::Say { title: all(&[title]), body: all(body) },
         _ => return Err(format!("not a command: \"{}\". See: smoothctl help", all(&words))),
     })
+}
+
+fn add(mut t: &[&str]) -> Result<Command, String> {
+    let (mut plain, mut link, mut from) = (false, None, None);
+    loop {
+        match t {
+            ["--plain", more @ ..] => (plain, t) = (true, more),
+            ["--link", l, more @ ..] => (link, t) = (Some(l.to_string()), more),
+            ["--thread", l, more @ ..] => (from, t) = (Some(l.to_string()), more),
+            _ => break,
+        }
+    }
+    let text = t.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return Err("the text is missing".into());
+    }
+    Ok(Command::TodoAdd { text, plain, link: link.or(from) })
+}
+/// The words of someone who works in a thread of T3 Code on this computer: what they add leads there.
+pub fn from_thread(mut words: Vec<String>, thread: &str) -> Vec<String> {
+    if !thread.is_empty() && words.len() > 2 && words[0] == "todo" && words[1] == "add" {
+        words.splice(2..2, ["--thread".to_string(), thread.to_string()]);
+    }
+    words
 }
 
 /// The to-do someone means: by its number, its whole text, or a part only one of them has.
@@ -138,7 +164,7 @@ impl State<'_> {
             "timer": self.timer.map(|t| json!({ "seconds_left": t.left, "seconds": t.total, "paused": t.paused, "focus": t.focus })),
             "focus": self.timer.is_some_and(|t| t.focus),
             "do_not_disturb": self.do_not_disturb,
-            "todos": self.todos.iter().enumerate().map(|(i, t)| json!({ "number": i + 1, "text": t.text, "done": t.done, "day": day(t.day) })).collect::<Vec<_>>(),
+            "todos": self.todos.iter().enumerate().map(|(i, t)| json!({ "number": i + 1, "text": t.text, "done": t.done, "day": day(t.day), "link": t.link })).collect::<Vec<_>>(),
         })
     }
 }
@@ -166,7 +192,7 @@ mod tests {
         parse(&s.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     }
     fn todo(text: &str, done: bool) -> Todo {
-        Todo { text: text.into(), done, day: Date::new(2026, 12, 26) }
+        Todo { text: text.into(), done, day: Date::new(2026, 12, 26), link: None }
     }
     #[test]
     fn understands_words() {
@@ -174,9 +200,11 @@ mod tests {
         for (s, c) in [
             (&["status"][..], Status),
             (&["todo"], Todos),
-            (&["todo", "add", "Buy milk"], TodoAdd { text: "Buy milk".into(), plain: false }),
-            (&["todo", "add", "Buy", "oat\n milk"], TodoAdd { text: "Buy oat milk".into(), plain: false }),
-            (&["todo", "add", "--plain", "Ship by Friday"], TodoAdd { text: "Ship by Friday".into(), plain: true }),
+            (&["todo", "add", "Buy milk"], TodoAdd { text: "Buy milk".into(), plain: false, link: None }),
+            (&["todo", "add", "Buy", "oat\n milk"], TodoAdd { text: "Buy oat milk".into(), plain: false, link: None }),
+            (&["todo", "add", "--plain", "Ship by Friday"], TodoAdd { text: "Ship by Friday".into(), plain: true, link: None }),
+            (&["todo", "add", "--link", "https://x", "--plain", "Look"], TodoAdd { text: "Look".into(), plain: true, link: Some("https://x".into()) }),
+            (&["todo", "add", "--thread", "t", "--link", "https://x", "Look"], TodoAdd { text: "Look".into(), plain: false, link: Some("https://x".into()) }),
             (&["todo", "done", "2"], TodoDone("2".into(), true)),
             (&["todo", "undo", "milk"], TodoDone("milk".into(), false)),
             (&["todo", "remove", "milk"], TodoRemove("milk".into())),
@@ -191,9 +219,28 @@ mod tests {
         ] {
             assert_eq!(ask(s), Ok(c), "{s:?}");
         }
-        for s in [&[][..], &["todo", "add"], &["todo", "add", " "], &["todo", "eat"], &["todo", "done"], &["focus", "hard"], &["timer"], &["timer", "0"], &["dnd"], &["say"], &["say", ""]] {
+        for s in [
+            &[][..],
+            &["todo", "add"],
+            &["todo", "add", " "],
+            &["todo", "add", "--link", "x"],
+            &["todo", "eat"],
+            &["todo", "done"],
+            &["focus", "hard"],
+            &["timer"],
+            &["timer", "0"],
+            &["dnd"],
+            &["say"],
+            &["say", ""],
+        ] {
             assert!(ask(s).is_err(), "{s:?}");
         }
+    }
+    #[test]
+    fn a_thread_goes_along() {
+        let w = |s: &[&str]| from_thread(s.iter().map(|s| s.to_string()).collect(), "t").join(" ");
+        assert_eq!(w(&["todo", "add", "--plain", "x"]), "todo add --thread t --plain x");
+        assert_eq!((w(&["todo", "add"]), w(&["todo", "done", "x"])), ("todo add".into(), "todo done x".into()));
     }
     #[test]
     fn finds_the_one_that_is_meant() {

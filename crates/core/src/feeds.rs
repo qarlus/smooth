@@ -177,6 +177,23 @@ pub fn commits(json: &str) -> Option<(Vec<i64>, Vec<More>)> {
     Some((at, more))
 }
 
+/// Ask for everything the user has opened, the latest first, a page at a time. GitHub counts these like commits.
+pub const PULLS: &str =
+    "query($after:String){viewer{opened:pullRequests(first:100,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor}nodes{createdAt repository{isPrivate isFork}}}}}";
+pub const ISSUES: &str =
+    "query($after:String){viewer{opened:issues(first:100,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor}nodes{createdAt repository{isPrivate isFork}}}}}";
+
+/// When something was opened in a private repository, not before `since`, and where to go on if there may be more.
+pub fn opened(json: &str, since: i64) -> Option<(Vec<i64>, Option<String>)> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let v = v.pointer("/data/viewer/opened")?;
+    let is = |n: &Value, k: &str| n.pointer(k).and_then(Value::as_bool) == Some(true);
+    let all: Vec<_> = v.get("nodes")?.as_array()?.iter().filter_map(|n| Some((n, crate::usage::moment(n.get("createdAt")?)?))).collect();
+    let more = is(v, "/pageInfo/hasNextPage") && all.last().is_some_and(|l| l.1 >= since);
+    let next = v.pointer("/pageInfo/endCursor").and_then(Value::as_str).filter(|_| more).map(String::from);
+    Some((all.into_iter().filter(|(n, t)| *t >= since && is(n, "/repository/isPrivate") && !is(n, "/repository/isFork")).map(|x| x.1).collect(), next))
+}
+
 /// Put more commits into a calendar. The shades are quarters of the best day, as on GitHub.
 pub fn add_commits(days: &mut [(Date, u8, u32)], on: &[Date]) {
     if on.is_empty() {
@@ -259,6 +276,16 @@ mod tests {
         assert_eq!(commits(&all), Some((vec![86400], vec![("R1".into(), "c".into())])));
         assert_eq!(commits(&format!(r#"{{"data":{{"node":{}}}}}"#, h(false))), Some((vec![86400], vec![])));
         assert_eq!(commits(r#"{"data":null}"#), None);
+    }
+    #[test]
+    fn what_was_opened_in_private() {
+        let n = |at: &str, private: bool, fork: bool| format!(r#"{{"createdAt":"{at}T00:00:00Z","repository":{{"isPrivate":{private},"isFork":{fork}}}}}"#);
+        let page = |nodes: &[String]| format!(r#"{{"data":{{"viewer":{{"opened":{{"pageInfo":{{"hasNextPage":true,"endCursor":"c"}},"nodes":[{}]}}}}}}}}"#, nodes.join(","));
+        let new = [n("1970-01-04", true, false), n("1970-01-04", false, false), n("1970-01-03", true, true), n("1970-01-03", true, false)];
+        assert_eq!(opened(&page(&new), 86400), Some((vec![3 * 86400, 2 * 86400], Some("c".into()))));
+        // Everything after an old one is older still.
+        assert_eq!(opened(&page(&[new[0].clone(), n("1970-01-01", true, false)]), 86400), Some((vec![3 * 86400], None)));
+        assert_eq!(opened(r#"{"data":null}"#, 0), None);
     }
     #[test]
     fn reads_steam() {

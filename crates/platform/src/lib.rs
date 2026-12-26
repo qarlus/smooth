@@ -16,6 +16,8 @@ pub mod pipe;
 pub mod power;
 pub mod privacy;
 pub mod secrets;
+pub mod servers;
+pub mod sign;
 pub mod sqlite;
 pub mod stats;
 pub mod taskbar;

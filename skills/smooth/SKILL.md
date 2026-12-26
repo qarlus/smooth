@@ -20,9 +20,11 @@ smoothctl --json status
 
 - Without `--plain`, days and times are taken out of the text, and something with a time goes to the calendar instead of the list. Use `--plain`
   for text you wrote yourself, and leave it out when the user names a day or a time they mean.
+- A to-do you add from a T3 Code thread on this computer leads back to that thread by itself. Use `--link LINK` for another thread or an https page.
 - Name a to-do by its text rather than its number: numbers move when something is removed.
 - There is one timer, and focus is a kind of timer. Starting one replaces what runs, so look at `smoothctl status` first, and ask before
   you replace a timer the user started.
-- `say` is refused (exit code 1) during focus or do not disturb. Do not switch those off to get a message through.
+- During focus, `say` is held back and shown when focus is over. During do not disturb it is refused (exit code 1). Do not switch those off to
+  get a message through.
 - Remove to-dos, or change focus and do not disturb, only when the user asked for it.
 - Exit code 0 is done, 1 is refused with the reason, 2 means Smooth is not running. Do not start it yourself.

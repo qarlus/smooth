@@ -22,6 +22,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
+use smooth_platform::servers::Trouble;
 use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -71,6 +72,8 @@ pub enum Tick {
     Github,
     Limits,
     Agents,
+    /// The agents on other computers.
+    Servers,
     /// Is there a new version?
     Update,
     /// What an update has left behind can go.
@@ -107,6 +110,14 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+}
+
+/// News that wait until the user wants to hear them.
+#[derive(Default)]
+pub struct Held {
+    pub agents: Vec<Agent>,
+    /// From `smoothctl`.
+    pub said: Vec<(String, String)>,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -160,6 +171,9 @@ pub struct App {
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
+    /// The balances that are known to be low.
+    low: Vec<String>,
+    pub held: Held,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
     // The pointer and the keyboard.
@@ -272,6 +286,8 @@ impl App {
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
+            low: store::load(&file("low.json")),
+            held: Held::default(),
             agents_at: None,
             hover: None,
             pointer: None,
@@ -324,7 +340,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Servers, Tick::Look] {
             a.at(t, now);
         }
         jobs::remote(&a.link);
@@ -397,6 +413,9 @@ impl App {
             for t in due {
                 self.cancel(t);
                 self.tick(t);
+            }
+            if !self.quiet() {
+                self.catch_up(None);
             }
         }
         self.leave();
@@ -640,9 +659,10 @@ impl App {
                 self.after(Tick::Agents, 2000);
             }
             Tick::Agents => {
-                (self.agents_at, self.st.agents) = (None, None);
-                self.dirty |= topic::APPS | topic::PILL | topic::AGENTS;
+                self.agents_at = None;
+                self.agents(None, None);
             }
+            Tick::Servers => self.servers(),
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
                     crate::update::look(&self.link);
@@ -1046,8 +1066,32 @@ impl App {
                 self.dirty |= topic::UPDATE;
             }
             Msg::Agents(now) => {
-                if now != st.agents {
-                    self.agents(now);
+                if now != st.here {
+                    self.agents(None, now);
+                }
+            }
+            Msg::Server(id, now) => self.server(id, now),
+            Msg::Paired(r) => {
+                st.pairing = false;
+                self.dirty |= topic::VIEW;
+                match r {
+                    Ok(s) => {
+                        st.away.retain(|a| a.id != s.id);
+                        self.say(&s.name, tr("Connected"));
+                        self.set(|c| {
+                            c.feeds.servers.retain(|x| x.id != s.id);
+                            c.feeds.servers.push(s);
+                        });
+                        self.after(Tick::Servers, 0);
+                    }
+                    Err(t) => self.say(
+                        tr("That did not work"),
+                        match t {
+                            Trouble::Silent => tr("The server does not answer"),
+                            Trouble::Ended => tr("The link has run out or was used already"),
+                            Trouble::Own => tr("That is this computer"),
+                        },
+                    ),
                 }
             }
             Msg::Wallpaper(small, accent, blurred) => {
@@ -1582,6 +1626,7 @@ impl App {
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                self.st.drafts.insert(Field::Floor, TextBox::new(&crate::views::settings::floor(self.st.cfg.ai.floor)));
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
             }
@@ -1617,6 +1662,7 @@ impl App {
         self.st.key_for = None;
         self.st.drafts.remove(&Field::WifiPassword);
         self.st.drafts.remove(&Field::Key);
+        self.st.drafts.remove(&Field::Server);
     }
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
@@ -1799,6 +1845,12 @@ impl App {
                 }
             }
         }
+        let floor = self.st.cfg.ai.floor;
+        if floor > 0.0 {
+            // Those are told by the user's own measure.
+            news.retain(|(_, _, w)| w.money.is_none());
+        }
+        self.low_balance(floor);
         if self.st.cfg.ai.warn && !self.quiet() {
             for (name, t, w) in news {
                 let what = crate::views::widgets::window_name(&w);
@@ -1813,23 +1865,161 @@ impl App {
             }
         }
     }
-    /// Agents have moved on. What matters most is told, unless the user is looking at T3 Code anyway.
-    fn agents(&mut self, now: Option<Vec<Agent>>) {
-        let was = std::mem::replace(&mut self.st.agents, now);
-        self.dirty |= topic::APPS | topic::PILL | topic::AGENTS;
-        let (Some(was), Some(now)) = (was, &self.st.agents) else { return };
-        let mut news = smooth_core::agents::news(&was, now);
-        news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
-        let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
-        let app = self.st.t3().map_or(String::new(), |a| a.id.clone());
-        let looking = !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app);
-        if looking || self.quiet() {
+    /// Say once that a balance has fallen below what the user has named. While they want quiet, it waits for a later look.
+    fn low_balance(&mut self, floor: f64) {
+        if self.quiet() {
             return;
         }
-        let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        let was = self.low.clone();
+        let seats = usage::seats(&self.st.cfg.ai, &self.st.accounts);
+        let shown = self.st.accounts.iter().zip(seats).filter(|(_, s)| *s != Seat::Hidden).map(|(p, _)| p);
+        let news: Vec<_> = usage::low(shown, floor, &mut self.low).into_iter().map(|(name, w)| (name.to_string(), w.left.clone().unwrap_or_default())).collect();
+        if self.low != was {
+            let _ = store::save(&file("low.json"), &self.low);
+        }
+        match &news[..] {
+            [] => {}
+            [(name, left)] => self.say(&format!("{name}: {}", tr("the balance is low")), &format!("{} {left}", tr("Left:"))),
+            all => self.say(tr("Balances are low"), &all.iter().map(|(name, left)| format!("{name} {left}")).collect::<Vec<_>>().join(" · ")),
+        }
+    }
+
+    /// Ask the servers that are due what their agents do.
+    fn servers(&mut self) {
+        let st = &mut self.st;
+        let known = if watches_agents(&st.cfg) { &st.cfg.feeds.servers[..] } else { &[] };
+        let before = st.away.len();
+        st.away.retain(|a| known.iter().any(|s| s.id == a.id));
+        let gone = st.away.len() != before;
+        let now = Instant::now();
+        for s in known {
+            if !st.away.iter().any(|a| a.id == s.id) {
+                st.away.push(Away::new(&s.id));
+            }
+            if let Some(a) = st.away.iter_mut().find(|a| a.id == s.id && !a.asked && a.next <= now) {
+                a.asked = true;
+                jobs::server(&self.link, s);
+            }
+        }
+        if gone {
+            self.threads();
+        }
+        self.cancel(Tick::Servers);
+        if let Some(next) = self.st.away.iter().filter(|a| !a.asked).map(|a| a.next).min() {
+            self.at(Tick::Servers, next);
+        }
+    }
+    fn server(&mut self, id: String, now: std::result::Result<Vec<Agent>, Trouble>) {
+        if !self.st.cfg.feeds.servers.iter().any(|s| s.id == id) {
+            // Removed while it was thinking, and it may have been given a new token.
+            return smooth_platform::servers::forget(&id);
+        }
+        let Some(a) = self.st.away.iter_mut().find(|a| a.id == id) else { return };
+        a.asked = false;
+        (a.trouble, a.missed) = (now.as_ref().err().copied(), if now.is_ok() { 0 } else { a.missed + 1 });
+        let busy = now.as_ref().is_ok_and(|v| v.iter().any(|a| a.phase == Phase::Working || a.phase.waits()));
+        let wait = match (a.trouble, a.missed) {
+            (None, _) if busy => 10,
+            (None, _) => 30,
+            (Some(Trouble::Silent), ..=3) => 15,
+            (Some(Trouble::Silent), ..=10) => 60,
+            _ => 300,
+        };
+        a.next = Instant::now() + Duration::from_secs(wait);
+        // What it said last holds for a while.
+        let keep = a.trouble == Some(Trouble::Silent) && a.missed <= 3;
+        self.dirty |= topic::AGENTS | topic::VIEW;
+        if !keep {
+            self.agents(Some(&id), now.ok());
+        }
+        self.after(Tick::Servers, 0);
+    }
+    /// One list out of those of all computers.
+    fn threads(&mut self) {
+        let st = &mut self.st;
+        let lists: Vec<&Vec<Agent>> = st.here.iter().chain(st.away.iter().filter_map(|a| a.agents.as_ref())).collect();
+        let all = (!lists.is_empty()).then(|| smooth_core::agents::together(lists.into_iter().flatten()));
+        if all != st.agents {
+            st.agents = all;
+            self.dirty |= topic::APPS | topic::PILL | topic::AGENTS;
+        }
+    }
+    /// Agents have moved on, here or on a server. What matters most is told, unless the user is looking at T3 Code anyway.
+    fn agents(&mut self, server: Option<&str>, now: Option<Vec<Agent>>) {
+        let place = match server {
+            None => &mut self.st.here,
+            Some(id) => match self.st.away.iter_mut().find(|a| a.id == id) {
+                Some(a) => &mut a.agents,
+                None => return,
+            },
+        };
+        let was = std::mem::replace(place, now);
+        let mut news: Vec<Agent> = match (&was, &*place) {
+            (Some(was), Some(now)) => smooth_core::agents::news(was, now).into_iter().cloned().collect(),
+            _ => vec![],
+        };
+        self.threads();
+        news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
+        if news.is_empty() || self.looks_at_t3() {
+            return;
+        }
+        if self.quiet() {
+            self.held.agents.retain(|h| !news.iter().any(|a| a.id == h.id));
+            self.held.agents.append(&mut news);
+            return;
+        }
+        if let Some(a) = news.iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)) {
+            self.tell(a);
+        }
+    }
+    fn looks_at_t3(&self) -> bool {
+        self.st.t3().is_some_and(|a| self.st.owner.get(&self.st.active) == Some(&a.id))
+    }
+    fn tell(&mut self, a: &Agent) {
+        let body = [crate::views::bar::doing(a.phase), &a.project, &a.place].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         self.say(&a.title, &body);
+        self.lead(To::Thread(a.id.clone()));
+    }
+    /// A click on what was just said leads to T3 Code.
+    fn lead(&mut self, to: To) {
+        let app = self.st.t3().map_or(String::new(), |a| a.id.clone());
         if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
+            (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, to);
+        }
+    }
+    /// Quiet is over: tell in one go what was held back. `focus`: how long that was, when it has just run out.
+    fn catch_up(&mut self, focus: Option<String>) {
+        if self.held.agents.is_empty() && self.held.said.is_empty() {
+            if let Some(len) = focus {
+                self.say(tr("Focus is over"), &len);
+            }
+            return;
+        }
+        let Held { mut agents, said } = std::mem::take(&mut self.held);
+        agents.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
+        if self.looks_at_t3() {
+            agents.clear();
+        }
+        let left: Vec<Agent> = smooth_core::agents::still(&agents, self.st.agents.as_deref().unwrap_or_default()).into_iter().cloned().collect();
+        match (&left[..], &said[..], &focus) {
+            ([], [], None) => return,
+            ([a], [], None) => return self.tell(a),
+            ([], [(title, body)], None) => return self.say(title, body),
+            _ => {}
+        }
+        let mut parts = match &left[..] {
+            [a] => vec![format!("{}: {}", a.title, crate::views::bar::doing(a.phase))],
+            _ => crate::views::bar::counted(&left),
+        };
+        parts.extend(said.into_iter().map(|(title, body)| if body.is_empty() { title } else { format!("{title}: {body}") }));
+        if parts.is_empty() {
+            parts.extend(focus.clone());
+        }
+        self.say(if focus.is_some() { tr("Focus is over") } else { tr("While you wanted quiet") }, &parts.join(" · "));
+        match &left[..] {
+            [] => {}
+            [a] => self.lead(To::Thread(a.id.clone())),
+            _ => self.lead(To::Threads),
         }
     }
     // New versions.
@@ -1921,7 +2111,12 @@ impl App {
             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
         }
         let len = smooth_core::date::exact(t.total);
-        self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
+        match t.focus {
+            // Someone may want quiet for longer than that.
+            true if self.quiet() => self.say(tr("Focus is over"), &len),
+            true => self.catch_up(Some(len)),
+            false => self.say(tr("Time is up"), &len),
+        }
         self.dirty |= topic::TIMER;
     }
 
@@ -1978,6 +2173,9 @@ impl App {
         }
         if watches_agents(&was) != watches_agents(&now) {
             self.after(Tick::Agents, 0);
+        }
+        if watches_agents(&was) != watches_agents(&now) || was.feeds.servers != now.feeds.servers {
+            self.after(Tick::Servers, 0);
         }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
