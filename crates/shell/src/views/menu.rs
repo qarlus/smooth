@@ -127,6 +127,16 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             rows
         }
+        Menu::Machine(name) => {
+            let Some(m) = st.machines.iter().find(|m| m.name == *name) else { return vec![] };
+            let mut v = vec![];
+            if m.open() {
+                v.push(i(g::COMPUTER, tr("Open a terminal"), Act::Terminal(name.clone())));
+            }
+            v.push(i(g::COPY, tr("Copy the address"), Act::Copy(m.address.clone())));
+            v.extend([None, i(g::EDIT, tr("Change who signs in…"), Act::WhoSignsIn(name.clone()))]);
+            v
+        }
         Menu::Cloud(id) => {
             use smooth_core::clouds::State;
             let Some(m) = st.clouds.iter().find(|m| m.id == *id) else { return vec![] };

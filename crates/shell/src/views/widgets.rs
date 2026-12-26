@@ -482,7 +482,11 @@ fn machines_top(st: &State) -> f32 {
     switch + if complaint(st).is_some() { 24.0 } else { 0.0 }
 }
 fn complaint(st: &State) -> Option<&str> {
-    st.network.as_ref()?.0.complaint.as_deref()
+    let n = st.network.as_ref()?;
+    if n.2.broken {
+        return Some(tr("There is a mistake in servers.toml"));
+    }
+    n.0.complaint.as_deref()
 }
 fn machines(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
@@ -615,6 +619,7 @@ fn machine_rows(ui: &mut Ui, mut a: Rect) {
             st.cfg.feeds.servers.iter().filter(|s| host_of(&s.address).eq_ignore_ascii_case(&m.full) && !m.full.is_empty()).filter_map(|s| st.away.iter().find(|a| a.id == s.id)?.agents.as_ref());
         let busy = busy.flatten().filter(|a| a.phase == Phase::Working || a.phase.waits()).count();
         let mut parts = vec![state];
+        parts.extend(m.user().map(Into::into));
         if m.direct == Some(false) {
             parts.push(tr("slow, through a relay").into());
         }
@@ -629,9 +634,10 @@ fn machine_rows(ui: &mut Ui, mut a: Rect) {
         let q = rect(r.x + 33.0, r.y, r.w - 45.0 - 40.0, r.h);
         ui.text(&m.name, rect(q.x, q.y + 5.0, q.w, 19.0), 13.0, 600, if m.open() { c.text } else { c.dim });
         ui.text(&sub, rect(q.x, q.y + 24.0, q.w, 16.0), 11.5, 400, c.dim);
-        if m.open() {
-            ui.spot(r, &format!("{}: {}", tr("Open a terminal"), m.name), 14.0, Act::Terminal(m.name.clone())).detail = sub;
-        }
+        let menu = Act::Open(What::Menu(Menu::Machine(m.name.clone())));
+        let (label, act) = if m.open() { (tr("Open a terminal"), Act::Terminal(m.name.clone())) } else { (tr("More"), menu.clone()) };
+        let s = ui.spot(r, &format!("{label}: {}", m.name), 14.0, act);
+        (s.detail, s.alt) = (sub, menu);
         let copy = rect(r.right() - 42.0, r.y, 34.0, r.h).center(32.0, 32.0);
         ui.icon_button(copy, g::COPY, &format!("{}: {}", tr("Copy the address"), m.name), Act::Copy(m.address.clone())).tip = Some(m.address.clone());
     }

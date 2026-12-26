@@ -219,6 +219,14 @@ nobody can see the bar. `core/machines.rs` joins the answer with `~/.ssh/config`
 underscores get as far as a command line. Of all the `ssh.exe` around the newest is used: the one of Windows can be too old for servers that insist on
 newer ways to exchange keys. The terminal stays open after `ssh` could not connect, so that one can read why.
 
+Who signs in is in `servers.toml` (`core/logins.rs`), which is only ever added to, so that whatever somebody writes there stays. When a server is missing, the history of PowerShell and
+Git Bash is looked through for `ssh` commands; the rest of it is not kept or sent anywhere. The name used most on a server counts, not the last one, which may have been a try.
+`SMOOTH_TYPED=path` names a history for automatic checks, which read no other.
+
+A key with a passphrase is unlocked once. For that `ssh` is given an agent, the `ssh-agent` that comes with Git, listening at `agent.sock` in the data folder. It is started
+with the first terminal, keeps keys in memory only, and ends when the user signs out of Windows. `ssh` asks for the passphrase in the terminal and hands the key over
+itself, so Smooth sees neither. There is none if the newest `ssh` is not Git's, or if `SSH_AUTH_SOCK` says that somebody already has their own.
+
 Machines of boxd.sh come from `boxd machine list --json` (`core/clouds.rs`), every two minutes, or every 15 seconds while the panel is open. Without a login `boxd` opens the
 browser by itself, so Smooth first looks whether `credentials.json` is there, and does not run `boxd` when it is not. It does not read that file. `boxd` also adds its machines to
 `~/.ssh/config`; those are left out of the list above. A machine costs money, so a new one is made only after a question, and nothing deletes one.
@@ -254,9 +262,14 @@ A running program cannot be overwritten, but it can be renamed. So:
 1. The download goes next to the program as `smooth.new.exe`, and has to answer `--version` with `Smooth x.y.z`, the version it was announced as.
    A file for another processor, or one that a virus scanner took away, fails here, while nothing has changed yet.
 2. The program is renamed to `smooth.old.exe`, the new one to `smooth.exe`.
-3. `smooth.old.exe --handover` waits for the running copy to end, starts the new one and watches it for 20 seconds. If it ends badly or has no
+3. `smooth.old.exe --handover` waits for the running copy to make way, starts the new one and watches it for 20 seconds. If it ends badly or has no
    windows by then, the names are changed back, the old version starts, and says what happened.
 4. The new copy deletes `smooth.old.exe` once that is over.
+
+The bar never leaves the screen meanwhile. The old copy closes its panels, saves, and gives up its mutex and its host window, but its windows stay, as a
+picture nobody listens to, for ten seconds at most. The new one learns of it through `SMOOTH_AFTER`. It keeps its windows hidden until everything on the
+bar has arrived (four seconds at most), shows them all at once, and then tells the old copy to end. The taskbar of Windows stays hidden throughout. Both reserve
+the edge of the screen for a moment; `Overlay::reserve` says why the new one takes a pixel more.
 
 So two things have to stay as they are, because older versions rely on them: the name of the file in a release, and the answer to `--version`.
 
@@ -283,6 +296,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
 | `stash` | the pictures that were copied |
+| `agent.sock` | where the agent for ssh keys listens |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `timer.json` | there only during an update: the timer that was running |
 | `update.json` | which version ran last, and which one you have been told about |

@@ -193,16 +193,23 @@ impl App {
             Act::Terminal(name) => {
                 let Some(m) = self.st.machines.iter().find(|m| m.name == name).cloned() else { return };
                 match m.target {
-                    Some(t) => self.sign_in(name, t),
+                    Some(t) => self.sign_in(name, t, m.key, m.port),
                     None => {
-                        self.open(What::Settings(Page::Feeds), Some(at.monitor), None);
-                        self.say(&tr("Who signs in to {}?").replace("{}", &name), tr("Write it under “Sign in to servers as”"));
+                        self.say(&tr("Who signs in to {}?").replace("{}", &name), tr("Write it into the file that opens"));
+                        self.act(Act::WhoSignsIn(name), at);
                     }
                 }
             }
+            Act::WhoSignsIn(name) => {
+                self.expect();
+                self.close(false);
+                let user = |m: &smooth_core::machines::Machine| m.user().unwrap_or_default().to_string();
+                let new = self.st.machines.iter().find(|m| m.name == name).map(|m| smooth_core::logins::Login { name, user: user(m), ..Default::default() });
+                util::thread("open", move || smooth_platform::machines::edit_book(new));
+            }
             Act::Ssh(target) => {
                 let name = target.rsplit('@').next().unwrap_or(&target).to_string();
-                self.sign_in(name, target);
+                self.sign_in(name, target, String::new(), None);
             }
             Act::CloudTerminal(id) => {
                 self.expect();
@@ -511,10 +518,10 @@ impl App {
             apps::launch(&id, admin);
         });
     }
-    fn sign_in(&mut self, name: String, target: String) {
+    fn sign_in(&mut self, name: String, target: String, key: String, port: Option<u16>) {
         self.expect();
         self.close(false);
-        jobs::terminal(&self.link, name, target);
+        jobs::terminal(&self.link, name, target, key, port, self.st.cfg.feeds.keep_keys);
     }
     fn start_timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });

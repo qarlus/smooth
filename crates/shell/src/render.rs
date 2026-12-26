@@ -202,6 +202,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
+        "menu-machine" => What::Menu(Menu::Machine("studio".into())),
         "menu-cloud" => What::Menu(Menu::Cloud("preview".into())),
         "menu-cloud-sleep" => What::Menu(Menu::CloudSleep("nightly".into())),
         "menu-cloud-new" => What::Menu(Menu::CloudNew("web".into())),
@@ -697,9 +698,10 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         direct,
         target: Some(format!("ada@{name}")),
         full: format!("{name}.example.ts.net"),
+        ..Default::default()
     };
     st.machines = vec![machine("studio", Some(true), 0, Some(true)), machine("web", Some(true), 0, Some(false)), machine("harbour", None, 0, None), machine("attic", Some(false), 8 * 86400, None)];
-    st.network = Some((Status { net: Net::On, ..Default::default() }, Default::default()));
+    st.network = Some((Status { net: Net::On, ..Default::default() }, Default::default(), Default::default()));
     st.cfg.feeds.boxd = true;
     st.hear_boxd(Boxd::Machines(
         clouds::list(r#"[{"name":"preview","status":"running","size":"2x8G","url":"https://preview.boxd.sh"},{"name":"nightly","status":"hibernated","size":"1x4G","sharing":"shared"}]"#)

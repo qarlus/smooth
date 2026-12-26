@@ -172,6 +172,8 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
+    /// Being prepared, while the bar of another copy is still there.
+    veiled: bool,
 }
 
 impl Overlay {
@@ -230,6 +232,7 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             hide_at: None,
+            veiled: false,
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -270,13 +273,14 @@ impl Overlay {
         Ok(())
     }
 
-    /// Keep maximised windows off the bar.
-    pub fn reserve(&mut self, st: &State, on: bool) {
+    /// Keep maximised windows off the bar. `shared`: another copy still holds the same strip. Windows puts ours next to it
+    /// and leaves of it what is higher, so one pixel more keeps the space closed when the other one goes.
+    pub fn reserve(&mut self, st: &State, on: bool, shared: bool) {
         if !on {
             self.strip = None;
             return;
         }
-        let height = (layout::STRIP * self.scale).round() as i32;
+        let height = (layout::STRIP * self.scale).round() as i32 + shared as i32;
         self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height);
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
@@ -700,7 +704,7 @@ impl Overlay {
     }
     fn wake(&mut self) {
         self.hide_at = None;
-        win::visible(self.show, true);
+        win::visible(self.show, !self.veiled);
         win::raise(self.show);
         win::raise(self.input);
     }
@@ -792,6 +796,15 @@ impl Overlay {
     pub fn land(&self, i: Island, motion: Motion) {
         if let Some(s) = self.surface(Slot::Bar(i)).filter(|_| !motion.reduced && self.side.shows(i)) {
             let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
+        }
+    }
+    /// Keep it off the screen until it is complete, and then show all of it at once.
+    pub fn veil(&mut self, on: bool) {
+        self.veiled = on;
+        win::visible(self.show, !on && self.side != Side::Gone);
+        win::visible(self.input, !on);
+        if !on {
+            self.raise();
         }
     }
     /// For games: not even the thread at the edge stays.

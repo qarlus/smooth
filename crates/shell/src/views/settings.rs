@@ -516,8 +516,12 @@ fn servers(l: &mut List) {
 }
 fn logins(l: &mut List) {
     l.section(tr("Servers"));
-    l.field(tr("Sign in to servers as"), tr("A user name, or several: karl, root@web"), Field::Logins, tr("User name"));
-    l.note(tr("Smooth keeps only the names. ssh uses the keys in your .ssh folder and asks for a password or passphrase itself, in the terminal. What is set up in .ssh/config works too."));
+    l.button(tr("Who signs in where"), tr("Filled in from the ssh commands you have typed"), tr("Open the list"), Act::WhoSignsIn(String::new()));
+    l.field(tr("Sign in to other servers as"), tr("A user name, or several: karl, root@web"), Field::Logins, tr("User name"));
+    l.toggle(tr("Ask for a passphrase only once"), tr("The ssh agent of Git keeps a key unlocked until you sign out of Windows"), l.ui.st.cfg.feeds.keep_keys, |c| {
+        c.feeds.keep_keys = !c.feeds.keep_keys
+    });
+    l.note(tr("Smooth keeps only the names, and which key to use. ssh uses the keys in your .ssh folder and asks for a password or passphrase itself, in the terminal. What is set up in .ssh/config works too."));
     l.toggle("boxd", tr("List your machines at boxd.sh. Needs its program on this computer"), l.ui.st.cfg.feeds.boxd, |c| c.feeds.boxd = !c.feeds.boxd);
 }
 fn credits(l: &mut List) {

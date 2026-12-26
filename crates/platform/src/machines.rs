@@ -1,9 +1,10 @@
 //! Other computers: asks Tailscale who is there, and opens a terminal that signs in with `ssh`.
 use smooth_core::clouds::{self, Boxd};
+use smooth_core::logins::{self, Book, Login};
 use smooth_core::machines::{self, Net, Ssh, Status};
 use std::io::Read;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -60,7 +61,7 @@ fn run(c: &mut Command, time: Duration) -> Option<(bool, String, String)> {
 }
 
 /// What there is to know, see `machines::list`.
-pub type Seen = (Status, Ssh);
+pub type Seen = (Status, Ssh, Book);
 
 /// `SMOOTH_TAILSCALE` names another program to ask, for trying things out.
 fn tailscale() -> Option<PathBuf> {
@@ -99,6 +100,71 @@ pub fn ssh() -> Ssh {
     let file = under("USERPROFILE", r".ssh\config");
     file.and_then(|f| std::fs::read(f).ok()).map(|b| machines::ssh(&String::from_utf8_lossy(&b))).unwrap_or_default()
 }
+/// Who signs in where. It is created with what was typed before, and gets more when there is more.
+pub fn book_file() -> PathBuf {
+    crate::util::data_dir().join("servers.toml")
+}
+/// Everything about other computers that is known here.
+pub fn look() -> Seen {
+    let (status, ssh) = (status(), ssh());
+    let book = book(&status, &ssh);
+    (status, ssh, book)
+}
+type Looked = (Vec<Vec<String>>, Vec<std::time::SystemTime>);
+fn book(status: &Status, ssh: &Ssh) -> Book {
+    /// What the history was last looked through for, and how old it was.
+    static LOOKED: Mutex<Option<Looked>> = Mutex::new(None);
+    let read = || smooth_core::store::read(&book_file()).map(|t| logins::read(&t)).unwrap_or_default();
+    let book = read();
+    let missing = logins::missing(status, ssh, &book);
+    if book.broken || missing.is_empty() {
+        return book;
+    }
+    let files = histories();
+    let now = Some((missing, files.iter().filter_map(|f| f.metadata().ok()?.modified().ok()).collect()));
+    let mut looked = LOOKED.lock().unwrap();
+    if *looked == now {
+        return book;
+    }
+    let typed: Vec<Login> = files.iter().filter_map(|f| std::fs::read(f).ok()).flat_map(|b| logins::typed(&String::from_utf8_lossy(&b))).collect();
+    let found = now.as_ref().map_or(vec![], |n| logins::learn(&n.0, &typed, &logins::known(status, ssh)));
+    *looked = now;
+    if found.is_empty() || add(&found).is_err() {
+        return book;
+    }
+    read()
+}
+/// What was typed into PowerShell and Git Bash. `SMOOTH_TYPED` names another file, and automatic checks read no other.
+fn histories() -> Vec<PathBuf> {
+    if let Some(p) = std::env::var_os("SMOOTH_TYPED") {
+        return vec![p.into()];
+    }
+    if std::env::var_os("SMOOTH_TEST").is_some() {
+        return vec![];
+    }
+    [under("USERPROFILE", ".bash_history"), under("APPDATA", r"Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt")].into_iter().flatten().collect()
+}
+/// At the end of the file, so that nothing somebody wrote there is lost.
+fn add(new: &[Login]) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = book_file();
+    let fresh = !file.exists();
+    let text: String = new.iter().map(logins::entry).collect();
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+    // In one go, or somebody could see half of it.
+    f.write_all(format!("{}{text}", if fresh { logins::HEAD } else { "" }).as_bytes())
+}
+/// Open the file, with a place for this computer in it.
+pub fn edit_book(want: Option<Login>) {
+    let file = book_file();
+    let book = smooth_core::store::read(&file).map(|t| logins::read(&t)).unwrap_or_default();
+    let new = want.filter(|w| !book.broken && logins::find(&book.logins, &[&w.name]).is_none());
+    if new.is_some() || !file.exists() {
+        let _ = add(new.as_slice());
+    }
+    let notepad = under("SystemRoot", r"System32\notepad.exe").unwrap_or("notepad.exe".into());
+    crate::util::run(&notepad.to_string_lossy(), &format!("\"{}\"", file.to_string_lossy()), false);
+}
 /// The one of Windows can be years behind the one that came with Git.
 fn newest_ssh() -> Option<PathBuf> {
     let places = [("SystemRoot", r"System32\OpenSSH\ssh.exe"), ("ProgramFiles", r"OpenSSH\ssh.exe"), ("ProgramFiles", r"Git\usr\bin\ssh.exe"), ("LOCALAPPDATA", r"Programs\Git\usr\bin\ssh.exe")];
@@ -110,6 +176,47 @@ fn newest_ssh() -> Option<PathBuf> {
         }
     }
     best.map(|b| b.1)
+}
+
+/// Where our agent for keys listens. It is a socket of the kind Git's programs use among themselves.
+fn socket() -> PathBuf {
+    crate::util::data_dir().join("agent.sock")
+}
+/// Ask the agent something with the `ssh-add` that came with this `ssh`. `None`: nobody listens.
+fn ssh_add(ssh: &Path, what: &str) -> Option<()> {
+    let mut c = Command::new(ssh.with_file_name("ssh-add.exe"));
+    // It fails too when there is an agent without keys, and says so on the other channel.
+    let (ok, said, _) = run(c.arg(what).env("SSH_AUTH_SOCK", socket()), Duration::from_secs(3))?;
+    (ok || said.contains("no identities")).then_some(())
+}
+/// The agent that came with Git, started if need be. It keeps what the user unlocks in memory and ends when they sign out of Windows; updates of Smooth do not touch it.
+/// The one of Windows is not for this: it is switched off as a rule, and writes the keys down for good.
+fn agent(ssh: &Path) -> Option<String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().ok()?;
+    let (program, at) = (ssh.with_file_name("ssh-agent.exe"), socket());
+    // Somebody who has an agent of their own has set it up the way they want it. And a socket has room for 107 characters.
+    let ours = ssh.parent()?.ends_with(r"Git\usr\bin") && program.is_file() && std::env::var_os("SSH_AUTH_SOCK").is_none();
+    let text = at.to_str().filter(|t| ours && t.len() < 100)?.replace('\\', "/");
+    if ssh_add(ssh, "-l").is_none() {
+        // What the last one left behind would be in the way.
+        let _ = std::fs::remove_file(&at);
+        Command::new(program).args(["-D", "-a", &text]).current_dir(ssh.parent()?).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
+        let since = Instant::now();
+        while ssh_add(ssh, "-l").is_none() {
+            if since.elapsed() > Duration::from_secs(3) {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    Some(text)
+}
+/// Lock the keys again.
+pub fn forget_keys() {
+    if socket().exists() {
+        newest_ssh().and_then(|ssh| ssh_add(&ssh, "-D"));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,9 +233,17 @@ fn rex() -> Option<PathBuf> {
     under("LOCALAPPDATA", r"Superlogical\Rex\bin\rex.exe")
 }
 /// Sign in there, in a new window of Rex, or in the terminal Windows uses. The password or passphrase is a matter between `ssh` and the user.
-pub fn terminal(name: &str, target: &str) -> Opened {
+/// `keep`: what they unlock stays unlocked for the next time.
+pub fn terminal(name: &str, target: &str, key: &str, port: Option<u16>, keep: bool) -> Opened {
     let Some(program) = newest_ssh() else { return Opened::NoSsh };
-    machines::script(&program.to_string_lossy(), target).map_or(Opened::Failed, |s| window(name, &s))
+    // One that is gone must not stop `ssh` from trying the others.
+    let key = match key.strip_prefix("~/") {
+        Some(rest) => under("USERPROFILE", rest),
+        None => Some(PathBuf::from(key)).filter(|k| k.is_file()),
+    };
+    let key = key.map_or(String::new(), |k| k.to_string_lossy().replace('\\', "/"));
+    let agent = keep.then(|| agent(&program)).flatten();
+    machines::script(&program.to_string_lossy(), target, &key, port, agent.as_deref()).map_or(Opened::Failed, |s| window(name, &s))
 }
 /// A window that runs this script of PowerShell, which has no double quote in it.
 fn window(name: &str, script: &str) -> Opened {
@@ -231,12 +346,33 @@ mod tests {
         assert!(a.0 && a.1.starts_with("done"), "{a:?}");
         assert!(since.elapsed() < Duration::from_secs(4));
     }
+    /// `SMOOTH_HOME=folder cargo test -p smooth-platform -- --ignored --nocapture an_agent`
+    #[test]
+    #[ignore = "leaves an agent running, and needs Git"]
+    fn an_agent_is_started_once() {
+        let ssh = newest_ssh().unwrap();
+        // Something dead is in its place.
+        let _ = std::fs::write(socket(), "");
+        let many: Vec<_> = (0..3)
+            .map(|_| {
+                std::thread::spawn({
+                    let ssh = ssh.clone();
+                    move || agent(&ssh)
+                })
+            })
+            .collect();
+        let all: Vec<_> = many.into_iter().map(|t| t.join().unwrap().expect("an agent")).collect();
+        assert!(all.iter().all(|a| *a == all[0]) && ssh_add(&ssh, "-l").is_some());
+        println!("{}", machines::script(&ssh.to_string_lossy(), "ada@web", "C:/key", Some(22), Some(&all[0])).unwrap());
+        forget_keys();
+    }
     /// `cargo test -p smooth-platform -- --ignored --nocapture who_is_there`
     #[test]
     #[ignore = "asks the network of this computer"]
     fn who_is_there() {
         println!("{:?}", newest_ssh());
-        for m in machines::list(&status(), &ssh(), &[]) {
+        let seen = look();
+        for m in machines::list(&seen.0, &seen.1, &[], &seen.2) {
             println!("{m:?}");
         }
         println!("{:?}", clouds());

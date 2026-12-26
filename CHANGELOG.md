@@ -3,6 +3,21 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.103
+
+### New
+
+- The passphrase of an ssh key is asked for once, not with every terminal. The key stays unlocked until you sign out of Windows. Smooth uses the ssh agent of Git for this and never
+  sees the passphrase. You can switch it off under Settings → Weather and accounts. It needs Git for Windows.
+
+### Better
+
+- An update no longer takes the bar away. The old one stays until the new one is complete, and the message in the middle afterwards is gone. This update is still installed by the
+  old version, so you will notice it from the next one on.
+- You no longer have to say who signs in to your servers. Smooth looks through the `ssh` commands you have typed into PowerShell and Git Bash, and writes user, address and key of
+  the servers in your network into `servers.toml`. You can change that file: right-click a server, *Change who signs in…*. Smooth only adds to it. For a
+  server you have never used it tries the name you use most, and the panel shows who will sign in.
+
 ## 0.5.102
 
 ### New

@@ -40,6 +40,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
     Minute,
+    /// Is the bar complete, so that it can take the place of the one before it?
+    Entrance,
+    /// Has the copy before this one ended?
+    Alone,
+    /// The panels are closed; the bar can be left to the next copy.
+    MakeWay,
     Second,
     Stats,
     /// Something the pill shows has run out.
@@ -157,6 +163,8 @@ pub struct Run {
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
     pub screens: u32,
+    /// The copy whose place this one takes, with its bar still on the screen.
+    pub after: Option<u32>,
 }
 
 pub struct App {
@@ -243,6 +251,22 @@ pub struct App {
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
+    /// End, but leave the bar on the screen for the next copy.
+    making_way: bool,
+    entrance: Option<Entrance>,
+    /// The copy before this one, for as long as it runs.
+    beside: Option<u32>,
+}
+/// This copy takes the place of another, whose bar is on the screen until ours is complete.
+struct Entrance {
+    after: u32,
+    since: Instant,
+    /// Topics nothing is known about yet.
+    missing: u32,
+    /// Icons that are being fetched.
+    icons: usize,
+    /// When something last came that changes how wide things are.
+    moved: Instant,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -337,7 +361,15 @@ impl App {
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             quit: false,
+            making_way: false,
+            entrance: None,
+            beside: run.after,
         };
+        if let Some(after) = run.after {
+            let now = Instant::now();
+            a.entrance = Some(Entrance { after, since: now, missing: a.expected(), icons: 0, moved: now });
+            a.after(Tick::Entrance, 100);
+        }
         a.tidy();
         a.look();
         a.windows();
@@ -478,6 +510,9 @@ impl App {
             // Remember that it is on its way, or it would be asked for with every repaint.
             if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
                 self.to.loader.load(k);
+                if let Some(e) = &mut self.entrance {
+                    e.icons += 1;
+                }
             }
         }
         self.check_focus();
@@ -676,6 +711,19 @@ impl App {
             Tick::Servers => self.servers(),
             Tick::Machines => self.look_for_machines(),
             Tick::Clouds => self.look_for_clouds(),
+            Tick::Entrance => self.enter(),
+            Tick::Alone => match self.beside {
+                Some(pid) if !crate::guard::ended(pid, Duration::ZERO) => self.after(Tick::Alone, 200),
+                _ => {
+                    self.beside = None;
+                    self.reserve();
+                }
+            },
+            Tick::MakeWay => {
+                self.keep_timer();
+                self.making_way = true;
+                self.quit();
+            }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
                     crate::update::look(&self.link);
@@ -770,6 +818,7 @@ impl App {
                 self.save();
             }
             Ev::Call(Call::Quit) => self.quit(),
+            Ev::Call(Call::MakeWay) => self.make_way(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
@@ -874,6 +923,18 @@ impl App {
     }
 
     pub fn message(&mut self, m: Msg) {
+        self.come(match &m {
+            Msg::Wallpaper(..) => topic::WALL,
+            Msg::Apps(_) => topic::APPS,
+            Msg::Weather(_) => topic::WEATHER,
+            Msg::Github(..) => topic::GITHUB,
+            Msg::Limits(..) => topic::LIMITS,
+            Msg::Agents(_) => topic::AGENTS,
+            Msg::Machines(_) => topic::MACHINES,
+            Msg::Stats(..) => topic::STATS,
+            Msg::Tray(_) => topic::TRAY,
+            _ => 0,
+        });
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
@@ -955,6 +1016,10 @@ impl App {
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
+                if let Some(e) = &mut self.entrance {
+                    e.icons = e.icons.saturating_sub(1);
+                    e.moved = Instant::now();
+                }
                 // Whatever is still in use will be asked for again.
                 if st.icons.borrow().len() > 500 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -1068,8 +1133,7 @@ impl App {
             Msg::Updated(Ok(())) => {
                 st.update.stage = Stage::Ready;
                 self.dirty |= topic::UPDATE;
-                self.keep_timer();
-                self.quit();
+                self.make_way();
             }
             Msg::Updated(Err(e)) => {
                 if self.panel() != Some(&What::Update) {
@@ -1244,9 +1308,52 @@ impl App {
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
+        if self.entrance.is_some() {
+            self.screens.iter_mut().for_each(|s| s.veil(true));
+        }
         self.restyle();
         self.reserve();
         Ok(())
+    }
+    /// What the bar shows that has to be asked for first.
+    fn expected(&self) -> u32 {
+        let c = &self.st.cfg;
+        let on = |i| c.bar.order.contains(&i);
+        let measured = [Island::Memory, Island::Cpu, Island::Disk, Island::Network].into_iter().any(on);
+        let all = [
+            (true, topic::WALL | topic::APPS),
+            (c.weather.town.is_some(), topic::WEATHER),
+            (on(Island::Github) && !c.feeds.github.is_empty(), topic::GITHUB),
+            (on(Island::Ai), topic::LIMITS),
+            (on(Island::T3), topic::AGENTS),
+            (on(Island::Servers), topic::MACHINES),
+            (measured, topic::STATS),
+        ];
+        all.into_iter().filter(|x| x.0).fold(0, |m, x| m | x.1)
+    }
+    /// Something the bar was waiting for is there.
+    fn come(&mut self, what: u32) {
+        if let Some(e) = self.entrance.as_mut().filter(|_| what != 0) {
+            e.missing &= !what;
+            e.moved = Instant::now();
+        }
+    }
+    fn enter(&mut self) {
+        const QUIET: Duration = Duration::from_millis(200);
+        // Whatever takes longer, such as a service that does not answer, comes when it comes.
+        const LONGEST: Duration = Duration::from_secs(4);
+        let Some(e) = &self.entrance else { return };
+        let complete = e.missing == 0 && e.icons == 0 && e.moved.elapsed() > QUIET;
+        if !complete && e.since.elapsed() < LONGEST {
+            return self.after(Tick::Entrance, 30);
+        }
+        let after = e.after;
+        self.entrance = None;
+        // Ours first, so that there is never none.
+        self.screens.iter_mut().for_each(|s| s.veil(false));
+        crate::guard::ready(after);
+        self.after(Tick::Alone, 200);
+        self.dirty |= topic::VIEW;
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
@@ -1320,7 +1427,7 @@ impl App {
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
-            s.reserve(&self.st, on);
+            s.reserve(&self.st, on, self.beside.is_some());
         }
     }
 
@@ -2169,9 +2276,9 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
             Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
-            None => {}
+            // Somebody who has just pressed the button knows.
+            Some(News::Updated) | None => {}
         }
     }
     /// A word about a version; a click on it shows more.
@@ -2301,6 +2408,9 @@ impl App {
         if was.feeds.logins != now.feeds.logins || was.feeds.boxd != now.feeds.boxd {
             self.st.list_machines();
         }
+        if was.feeds.keep_keys && !now.feeds.keep_keys {
+            jobs::forget_keys();
+        }
         if shows_machines(&was) != shows_machines(&now) {
             self.later(Tick::Machines, 0);
         }
@@ -2358,14 +2468,28 @@ impl App {
     pub fn quit(&mut self) {
         self.quit = true;
     }
+    /// Another file of the program has been put in place, and starts as soon as this one lets it.
+    fn make_way(&mut self) {
+        self.close(false);
+        self.st.toast = None;
+        self.dirty |= topic::NOTES;
+        // What stays on the screen is the bar alone.
+        self.after(Tick::MakeWay, if self.motion.reduced { 50 } else { 350 });
+    }
     fn leave(&mut self) {
         self.screen_time();
         self.save();
         audio::stop_listening();
         keys::stop();
         tray::stop();
+        if self.making_way {
+            crate::guard::make_way(self.host);
+        }
         self.screens.clear();
-        if !self.run.trial {
+        if self.making_way {
+            // The taskbar stays hidden for the next copy. If there is none, the guard brings it back.
+            taskbar::finish(Duration::from_millis(500));
+        } else if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }
     }

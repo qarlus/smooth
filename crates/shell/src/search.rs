@@ -304,7 +304,7 @@ mod tests {
         st.hear_boxd(Boxd::SignedOut);
         assert!(st.clouds.is_empty());
         // What boxd writes for `ssh` is there twice only while the switch is off.
-        st.network = Some((Status::default(), ssh("Host *.boxd boxd.sh web.boxd web.boxd.sh web.nyc.boxd web.nyc.boxd.sh other\n User boxd")));
+        st.network = Some((Status::default(), ssh("Host *.boxd boxd.sh web.boxd web.boxd.sh web.nyc.boxd web.nyc.boxd.sh other\n User boxd"), Default::default()));
         st.list_machines();
         assert_eq!(st.machines.len(), 3);
         st.cfg.feeds.boxd = true;

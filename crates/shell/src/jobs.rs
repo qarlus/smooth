@@ -537,18 +537,21 @@ pub fn server(link: &Link, s: &Server) {
 }
 pub fn machines(link: &Link) {
     let link = link.clone();
-    thread("machines", move || link.send(Msg::Machines((os::machines::status(), os::machines::ssh()))));
+    thread("machines", move || link.send(Msg::Machines(os::machines::look())));
 }
 pub fn tailscale(link: &Link, on: bool) {
     let link = link.clone();
     thread("tailscale", move || link.send(Msg::Switched(os::machines::switch(on))));
 }
-pub fn terminal(link: &Link, name: String, target: String) {
+pub fn terminal(link: &Link, name: String, target: String, key: String, port: Option<u16>, keep: bool) {
     let link = link.clone();
     thread("terminal", move || {
-        let how = os::machines::terminal(&name, &target);
+        let how = os::machines::terminal(&name, &target, &key, port, keep);
         link.send(Msg::Terminal(name, how));
     });
+}
+pub fn forget_keys() {
+    thread("keys", os::machines::forget_keys);
 }
 pub fn clouds(link: &Link) {
     let link = link.clone();

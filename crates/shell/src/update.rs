@@ -156,7 +156,7 @@ fn wait(p: &mut Child, time: Duration) -> Option<bool> {
 /// The old program, started under its new name: wait for the running copy to end, start the new one,
 /// and take its place again if it ends badly or never gets anywhere.
 pub fn hand_over(pid: u32, version: &str, args: &[String]) {
-    if !guard::ended(pid, Duration::from_secs(20)) {
+    if !guard::made_way(pid, Duration::from_secs(20)) {
         smooth_platform::wins::end(pid);
     }
     let me = exe();
@@ -165,7 +165,8 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
     if exe == me {
         return;
     }
-    let start = || Command::new(&exe).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+    // The bar of the old copy stays on the screen until the one started here says that it is ready.
+    let start = || Command::new(&exe).args(args).env(guard::AFTER, pid.to_string()).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
     let ok = start().is_ok_and(|mut p| match wait(&mut p, Duration::from_secs(20)) {
         // Somebody may have closed it already.
         Some(ok) => ok,

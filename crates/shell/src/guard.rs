@@ -3,7 +3,8 @@
 use smooth_platform::{taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
+use std::time::{Duration, Instant};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
@@ -85,11 +86,70 @@ pub fn alone() -> bool {
         let Ok(m) = CreateMutexW(None, false, &name()) else { return false };
         // Kept open until the process ends, but not if it belongs to somebody else: it would outlive them.
         let ours = GetLastError() != ERROR_ALREADY_EXISTS;
-        if !ours {
+        if ours {
+            ALONE.store(m.0 as isize, SeqCst);
+        } else {
             let _ = CloseHandle(m);
         }
         ours
     }
+}
+static ALONE: AtomicIsize = AtomicIsize::new(0);
+
+/// How long a bar without a program behind it may stay on the screen.
+const LONGEST: Duration = Duration::from_secs(10);
+/// The copy whose bar is still on the screen, for the one that is started in its place.
+pub const AFTER: &str = "SMOOTH_AFTER";
+fn next(pid: u32) -> HSTRING {
+    HSTRING::from(format!("Local\\SmoothNext-{pid}"))
+}
+/// Let the next copy start, but stay on the screen until its bar is ready. Nothing is listened to any more, only shown.
+pub fn make_way(host: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let Ok(ready) = CreateEventW(None, true, false, &next(std::process::id())) else { return };
+        // Nobody may take this copy for the next one.
+        crate::win::destroy(host);
+        let _ = CloseHandle(HANDLE(ALONE.swap(0, SeqCst) as _));
+        let since = Instant::now();
+        while let Some(left) = LONGEST.checked_sub(since.elapsed()) {
+            if MsgWaitForMultipleObjects(Some(&[ready]), false, left.as_millis() as u32, QS_ALLINPUT) == WAIT_OBJECT_0 {
+                break;
+            }
+            let mut m = MSG::default();
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&m);
+            }
+            while crate::win::next().is_some() {}
+        }
+        let _ = CloseHandle(ready);
+    }
+}
+/// The other side of it: `None` when nobody waits.
+pub fn follows() -> Option<u32> {
+    let pid = std::env::var(AFTER).ok()?.parse().ok()?;
+    // Whatever is started from here has nothing to do with it.
+    std::env::remove_var(AFTER);
+    unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &next(pid)).map(|e| CloseHandle(e)).is_ok() }.then_some(pid)
+}
+pub fn ready(pid: u32) {
+    unsafe {
+        if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, &next(pid)) {
+            let _ = SetEvent(e);
+            let _ = CloseHandle(e);
+        }
+    }
+}
+/// Wait until a copy has let go of the data folder, or has ended.
+pub fn made_way(pid: u32, time: Duration) -> bool {
+    let since = Instant::now();
+    while since.elapsed() < time {
+        if !running() || ended(pid, Duration::ZERO) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
 }
 /// Wait for a process to end, but not for longer than that.
 pub fn ended(pid: u32, time: Duration) -> bool {

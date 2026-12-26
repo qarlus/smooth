@@ -71,6 +71,8 @@ pub enum Menu {
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// A computer of the servers island.
+    Machine(String),
     /// A machine of boxd.
     Cloud(String),
     /// Asks first: others may be working on a shared one.
@@ -208,7 +210,9 @@ pub enum Act {
     ServerForget(String),
     /// Sign in to a computer, by its name in the list, in a terminal.
     Terminal(String),
-    /// The same for one that was typed.
+    /// Show the file that says who signs in where, with a place for this one, or as it is.
+    WhoSignsIn(String),
+    /// The same as `Terminal` for one that was typed.
     Ssh(String),
     /// A shell on a machine of boxd.
     CloudTerminal(String),
@@ -598,7 +602,7 @@ impl State {
     }
     /// Put the list together again, after news or other settings.
     pub fn list_machines(&mut self) {
-        self.machines = self.network.as_ref().map_or(vec![], |(status, ssh)| smooth_core::machines::list(status, ssh, &self.cfg.feeds.logins));
+        self.machines = self.network.as_ref().map_or(vec![], |(status, ssh, book)| smooth_core::machines::list(status, ssh, &self.cfg.feeds.logins, book));
         // boxd writes its machines into the settings of `ssh`, each by two names, and itself. They have their own place in the list.
         let short: Vec<String> = self.machines.iter().filter(|m| m.name.ends_with(".boxd")).map(|m| format!("{}.sh", m.name)).collect();
         let own = self.cfg.feeds.boxd;

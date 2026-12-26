@@ -292,6 +292,8 @@ pub struct Feeds {
     pub servers: Vec<crate::servers::Server>,
     /// Who signs in to the computers of the servers island: `karl`, or `root@web` for one of them.
     pub logins: Vec<String>,
+    /// A key that was unlocked for one of them stays unlocked until the user signs out of Windows.
+    pub keep_keys: bool,
     /// Machines rented from boxd.sh are among the servers.
     pub boxd: bool,
 }
@@ -400,7 +402,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), github_private: true, calendars: vec![], clipboard: true, servers: vec![], logins: vec![], boxd: false }
+        Self { github: String::new(), github_private: true, calendars: vec![], clipboard: true, servers: vec![], logins: vec![], keep_keys: true, boxd: false }
     }
 }
 

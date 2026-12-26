@@ -1,5 +1,6 @@
 //! Computers one can work on from here: those of the user's Tailscale network, and those named in the settings of `ssh`.
 use crate::date::Date;
+use crate::logins::{self as book, Book, Login};
 use serde_json::Value;
 
 /// How the network of Tailscale is doing.
@@ -165,11 +166,18 @@ pub struct Machine {
     pub direct: Option<bool>,
     /// What `ssh` is told. `None` as long as nobody knows who signs in there.
     pub target: Option<String>,
+    /// A key and a port, where `ssh` would not find them itself.
+    pub key: String,
+    pub port: Option<u16>,
 }
 impl Machine {
     /// There is a point in trying.
     pub fn open(&self) -> bool {
         self.online != Some(false)
+    }
+    /// Who signs in, as far as it is said here and not in the settings of `ssh`.
+    pub fn user(&self) -> Option<&str> {
+        self.target.as_ref()?.split_once('@').map(|t| t.0)
     }
 }
 
@@ -178,9 +186,12 @@ fn code(h: &Host) -> bool {
     h.user.as_deref() == Some("git") || ["github.com", "gitlab.com", "bitbucket.org", "ssh.dev.azure.com"].contains(&h.name.to_lowercase().as_str())
 }
 /// All of them, those that are there first.
-pub fn list(status: &Status, ssh: &Ssh, logins: &[String]) -> Vec<Machine> {
+pub fn list(status: &Status, ssh: &Ssh, logins: &[String], book: &Book) -> Vec<Machine> {
     let own = |names: &[&str]| logins.iter().filter_map(|l| l.split_once('@')).find(|(_, h)| names.iter().any(|n| h.eq_ignore_ascii_case(n))).map(|l| l.0);
     let anywhere = logins.iter().find(|l| !l.contains('@')).map(String::as_str);
+    let known = |names: &[&str]| book::find(&book.logins, names).filter(|l| plain(&l.user));
+    let told = |l: &Login, place: &str| format!("{}@{}", l.user, if l.address.is_empty() { place } else { &l.address });
+    let guess = book::usual(book);
     let whom = |user: Option<&str>, host: &str| user.map(|u| format!("{u}@{host}"));
     let mut taken = vec![];
     let mut out = vec![];
@@ -189,15 +200,17 @@ pub fn list(status: &Status, ssh: &Ssh, logins: &[String]) -> Vec<Machine> {
         let host = ssh.hosts.iter().position(|h| [&h.alias, &h.name].iter().any(|x| names.iter().any(|n| x.eq_ignore_ascii_case(n))));
         let special = own(&names).or_else(|| own(&[&ssh.hosts.get(host?)?.alias]));
         taken.extend(host);
-        if !p.shell && host.is_none() && special.is_none() {
+        let known = known(&book::names(Some(p), host.map(|i| &ssh.hosts[i]))).filter(|_| special.is_none());
+        if !p.shell && host.is_none() && special.is_none() && known.is_none() {
             continue;
         }
         let place = if status.names { &p.name } else { &p.ip };
         let target = match host.map(|i| &ssh.hosts[i]) {
+            h if known.is_some() => known.map(|l| told(l, h.map_or(place, |h| &h.alias))),
             // `ssh` knows the way, and maybe the key.
             Some(h) if special.is_none() && (h.user.is_some() || anywhere.is_none() && ssh.user.is_some()) => Some(h.alias.clone()),
-            Some(h) => whom(special.or(anywhere), &h.alias),
-            None => whom(special.or(anywhere), place).or_else(|| ssh.user.as_ref().map(|_| place.clone())),
+            Some(h) => whom(special.or(anywhere).or(guess), &h.alias),
+            None => whom(special.or(anywhere), place).or_else(|| ssh.user.as_ref().map(|_| place.clone())).or_else(|| whom(guess, place)),
         };
         out.push(Machine {
             name: p.name.clone(),
@@ -207,6 +220,8 @@ pub fn list(status: &Status, ssh: &Ssh, logins: &[String]) -> Vec<Machine> {
             seen: p.seen,
             direct: p.direct,
             target: target.filter(|t| self::target(t).is_some()),
+            key: known.map_or(String::new(), |l| l.key.clone()),
+            port: known.and_then(|l| l.port),
         });
     }
     for (i, h) in ssh.hosts.iter().enumerate() {
@@ -214,8 +229,16 @@ pub fn list(status: &Status, ssh: &Ssh, logins: &[String]) -> Vec<Machine> {
             continue;
         }
         let special = own(&[&h.alias, &h.name]);
-        let target = if special.is_none() && (h.user.is_some() || ssh.user.is_some()) { Some(h.alias.clone()) } else { whom(special.or(anywhere), &h.alias) };
-        out.push(Machine { name: h.alias.clone(), address: h.name.clone(), target, ..Default::default() });
+        let known = known(&book::names(None, Some(h))).filter(|_| special.is_none());
+        let target = if let Some(l) = known {
+            Some(told(l, &h.alias)).filter(|t| self::target(t).is_some())
+        } else if special.is_none() && (h.user.is_some() || ssh.user.is_some()) {
+            Some(h.alias.clone())
+        } else {
+            whom(special.or(anywhere), &h.alias)
+        };
+        let (key, port) = known.map_or(Default::default(), |l| (l.key.clone(), l.port));
+        out.push(Machine { name: h.alias.clone(), address: h.name.clone(), target, key, port, ..Default::default() });
     }
     out.sort_by_key(|m| (m.online == Some(false), m.online.is_none(), m.name.to_lowercase()));
     out
@@ -229,10 +252,17 @@ pub fn version(said: &str) -> (u32, u32) {
 }
 /// For PowerShell: sign in, and when that did not work, leave the reason on the screen.
 /// There is no double quote in it, so it gets through any number of command lines unharmed.
-pub fn script(program: &str, target: &str) -> Option<String> {
+/// `agent` is where an agent for keys listens. `ssh` gives it what the user unlocks.
+pub fn script(program: &str, target: &str, key: &str, port: Option<u16>, agent: Option<&str>) -> Option<String> {
     let target = self::target(target)?;
-    let program = program.replace('\'', "''");
-    (!program.contains('"')).then(|| format!("& '{program}' {target}; if ($LASTEXITCODE -eq 255) {{ pause }}"))
+    let quoted = |s: &str| (!s.contains(['"', '\n', '\r'])).then(|| format!("'{}'", s.replace('\'', "''")));
+    let key = if key.is_empty() { String::new() } else { format!("-i {} ", quoted(key)?) };
+    let port = port.map_or(String::new(), |p| format!("-p {p} "));
+    let (first, agent) = match agent {
+        Some(a) => (format!("$env:SSH_AUTH_SOCK = {}; ", quoted(a)?), "-o AddKeysToAgent=yes "),
+        None => (String::new(), ""),
+    };
+    Some(format!("{first}& {} {agent}{key}{port}{target}; if ($LASTEXITCODE -eq 255) {{ pause }}", quoted(program)?))
 }
 
 #[cfg(test)]
@@ -250,19 +280,19 @@ mod tests {
         logins(l)
     }
     fn targets(s: &Status, c: &str, l: &str) -> Vec<(String, Option<String>)> {
-        list(s, &ssh(c), &own(l)).into_iter().map(|m| (m.name, m.target)).collect()
+        list(s, &ssh(c), &own(l), &Book::default()).into_iter().map(|m| (m.name, m.target)).collect()
     }
 
     #[test]
     fn only_computers_with_a_shell_are_listed() {
         let s = status(ANSWER).unwrap();
         assert_eq!((s.net, s.names, s.peers.len()), (Net::On, true, 4));
-        let all = list(&s, &Ssh::default(), &own("karl"));
+        let all = list(&s, &Ssh::default(), &own("karl"), &Book::default());
         assert_eq!(all.iter().map(|m| (m.name.as_str(), m.online, m.direct)).collect::<Vec<_>>(), [("studio", Some(true), Some(true)), ("attic", Some(false), None)]);
         assert_eq!((all[0].seen, all[1].seen), (None, Some(Date::new(2026, 12, 19).at(48) + 12)));
         assert_eq!(all[0].target.as_deref(), Some("karl@studio"));
         // A Mac is there as soon as somebody says who signs in to it.
-        let all = list(&s, &Ssh::default(), &own("karl, ada@laptop"));
+        let all = list(&s, &Ssh::default(), &own("karl, ada@laptop"), &Book::default());
         assert_eq!((all[0].name.as_str(), all[0].target.as_deref(), all[0].direct), ("laptop", Some("ada@laptop"), Some(false)));
     }
     #[test]
@@ -292,7 +322,7 @@ mod tests {
         assert_eq!(studio("Host *\n User ada", "karl").as_deref(), Some("karl@studio"));
         assert!(!targets(&s, c, "").iter().any(|t| t.0 == "box"), "it is not there twice");
         let nameless = Status { names: false, ..s.clone() };
-        assert_eq!(list(&nameless, &Ssh::default(), &own("karl"))[0].target.as_deref(), Some("karl@100.1.1.1"));
+        assert_eq!(list(&nameless, &Ssh::default(), &own("karl"), &Book::default())[0].target.as_deref(), Some("karl@100.1.1.1"));
     }
     #[test]
     fn settings_of_ssh_are_read_as_ssh_does() {
@@ -308,12 +338,29 @@ mod tests {
     #[test]
     fn nothing_slips_into_the_command() {
         for bad in ["", "-oProxyCommand=calc", "a b", "a;b", "a'b", "x@-y", "@web", "a@b@c", "$(x)", "a\nb", "a&b", "a\"b", ".."] {
-            assert_eq!((target(bad), script("ssh", bad)), (None, None), "{bad}");
+            assert_eq!((target(bad), script("ssh", bad, "", None, None)), (None, None), "{bad}");
         }
         assert_eq!(logins("karl,, -x  root@web;karl"), ["karl", "root@web"]);
-        assert_eq!(script(r"C:\Bob's\ssh.exe", "karl@web").unwrap(), r"& 'C:\Bob''s\ssh.exe' karl@web; if ($LASTEXITCODE -eq 255) { pause }");
+        assert_eq!(script(r"C:\Bob's\ssh.exe", "karl@web", "", None, None).unwrap(), r"& 'C:\Bob''s\ssh.exe' karl@web; if ($LASTEXITCODE -eq 255) { pause }");
         let odd = ANSWER.replace("studio.tail1", "$(calc).tail1");
-        assert!(list(&status(&odd).unwrap(), &Ssh::default(), &own("karl")).iter().filter(|m| m.name.contains('$')).all(|m| m.target.is_none()));
+        assert!(list(&status(&odd).unwrap(), &Ssh::default(), &own("karl"), &Book::default()).iter().filter(|m| m.name.contains('$')).all(|m| m.target.is_none()));
+    }
+    #[test]
+    fn the_book_says_how_to_get_in() {
+        let s = status(ANSWER).unwrap();
+        let b = book::read("[[server]]\nname='studio'\nuser='ada'\naddress='100.1.1.1'\nkey='~/k'\nport=2222\n[[server]]\nname='LAPTOP'\nuser='eve'\n[[server]]\nname='attic'\nuser='$(x)'");
+        let all = list(&s, &ssh("Host box\n HostName 100.1.1.1\n User ann"), &[], &b);
+        let of = |n: &str| all.iter().find(|m| m.name == n).unwrap();
+        assert_eq!((of("studio").target.as_deref(), of("studio").key.as_str(), of("studio").port), (Some("ada@100.1.1.1"), "~/k", Some(2222)));
+        // A Mac is a server once somebody says who signs in. Nonsense counts as nothing, so the usual one is tried.
+        assert_eq!((of("laptop").target.as_deref(), of("attic").user()), (Some("eve@laptop"), Some("ada")));
+        assert_eq!(list(&s, &Ssh::default(), &own("karl root@studio"), &b)[1].target.as_deref(), Some("root@studio"));
+        assert_eq!(script("ssh", "ada@web", "C:/Bob's/k", Some(2222), None).unwrap(), "& 'ssh' -i 'C:/Bob''s/k' -p 2222 ada@web; if ($LASTEXITCODE -eq 255) { pause }");
+        assert_eq!(script("ssh", "ada@web", "k\" -oProxyCommand=calc", None, None), None);
+        assert_eq!(
+            script("ssh", "web", "", None, Some("C:/Bob's/a.sock")).unwrap(),
+            "$env:SSH_AUTH_SOCK = 'C:/Bob''s/a.sock'; & 'ssh' -o AddKeysToAgent=yes web; if ($LASTEXITCODE -eq 255) { pause }"
+        );
     }
     #[test]
     fn the_newest_ssh_is_found() {
