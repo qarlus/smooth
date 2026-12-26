@@ -382,10 +382,11 @@ fn rows(l: &mut List, p: Page) {
             }
             l.field(tr("Something else"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
             l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
+            credits(l);
             if !st.accounts.is_empty() {
                 l.section(tr("Accounts"));
                 for (p, seat) in st.accounts.iter().zip(seats(&cfg.ai, &st.accounts)) {
-                    let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
+                    let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, &w));
                     let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
                     let to = |s: Seat| -> Change {
                         let id = p.id.clone();
@@ -444,7 +445,7 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, contributions from GitHub, what is left at the services whose keys you add. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -469,6 +470,33 @@ fn rows(l: &mut List, p: Page) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+/// Services that are paid in advance. The connected ones come first, then those whose key is here already.
+fn credits(l: &mut List) {
+    let st = l.ui.st;
+    let on = |id: &str| st.cfg.ai.credits.iter().any(|c| c == id);
+    let key = |id: &str| st.found.keys.iter().find(|k| k.0 == id).map(|k| k.1);
+    l.section(tr("API credits"));
+    l.note(tr("A key goes to its own service and to nobody else. Windows keeps it, in the Credential Manager."));
+    let mut all: Vec<_> = smooth_core::credits::SERVICES.iter().collect();
+    all.sort_by_key(|s| (!on(s.id), key(s.id).is_none()));
+    for s in all {
+        if st.key_for == Some(s.id) {
+            l.field(s.name, tr("Paste the key and press Enter"), Field::Key, tr("API key"));
+        } else if on(s.id) {
+            let sub = match st.found.credits.iter().find(|c| c.0 == s.id) {
+                Some((_, true)) => tr("Connected"),
+                Some(_) => tr("No answer. The key may be wrong, or not allowed to see the balance"),
+                None => tr("Asking…"),
+            };
+            l.button(s.name, sub, tr("Remove"), Act::KeyForget(s.id));
+        } else if let Some(from) = key(s.id) {
+            l.button(s.name, &format!("{} {from}", tr("Can use the key from")), tr("Connect"), Act::KeyFound(s.id));
+        } else if !s.header.is_empty() {
+            l.button(s.name, "", tr("Add a key"), Act::KeyFor(s.id));
+        }
+    }
+}
 
 fn accent(l: &mut List) {
     let st = l.ui.st;

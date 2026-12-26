@@ -1,6 +1,7 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
 use smooth_core::color::Color;
+use smooth_core::credits::{self, Service};
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
@@ -409,6 +410,43 @@ pub struct Found {
     pub t3: Option<usize>,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
+    /// Services that were asked for what is left, and whether they have answered.
+    pub credits: Vec<(&'static str, bool)>,
+    /// Services whose key other programs keep on this computer, and where.
+    pub keys: Vec<(&'static str, &'static str)>,
+}
+
+/// A key somebody else has put on this computer. It is only used once the user says so.
+fn key_around(s: &Service) -> Option<(String, &'static str)> {
+    if s.header.is_empty() {
+        return Some((String::new(), "GitHub CLI"));
+    }
+    if let Some(k) = s.vars.iter().find_map(|v| Some(credits::key(&std::env::var(v).ok()?)?.to_string())) {
+        return Some((k, "Windows"));
+    }
+    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    [(r".pi\agent\auth.json", "Pi"), (r".local\share\opencode\auth.json", "OpenCode")].into_iter().find_map(|(p, name)| Some((s.key_in(&std::fs::read_to_string(home.join(p)).ok()?)?, name)))
+}
+/// What is left at a service, asked for at most every five minutes. An old answer is better than none.
+fn credit(s: &'static Service) -> (Option<Plan>, bool) {
+    type Kept = (&'static str, String, Instant, Option<Plan>, bool);
+    static KEPT: Mutex<Vec<Kept>> = Mutex::new(vec![]);
+    let Some(key) = os::secrets::load(s.id).or_else(|| Some(key_around(s)?.0)) else { return (None, false) };
+    let old = KEPT.lock().unwrap().iter().find(|k| k.0 == s.id && k.1 == key).cloned();
+    if let Some(k) = old.as_ref().filter(|k| k.2.elapsed().as_secs() < 290) {
+        return (k.3.clone(), k.4);
+    }
+    let text = match s.header {
+        "" => crate::update::gh(&[s.url]).map(|b| String::from_utf8_lossy(&b).into_owned()),
+        h => os::web::get_with(s.url, &format!("{h}{key}")).ok(),
+    };
+    let new = text.and_then(|t| s.plan(&t, os::util::now()));
+    let ok = new.is_some();
+    let plan = new.or(old.and_then(|k| k.3));
+    let mut kept = KEPT.lock().unwrap();
+    kept.retain(|k| k.0 != s.id);
+    kept.push((s.id, key, Instant::now(), plan.clone(), ok));
+    (plan, ok)
 }
 
 /// Where T3 Code keeps the state of its providers, one file for each.
@@ -439,7 +477,8 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { t3: files.map(|_| t3.len()), own: vec![] };
+        let keys = credits::SERVICES.iter().filter(|s| !cfg.credits.iter().any(|c| c == s.id)).filter_map(|s| Some((s.id, key_around(s)?.1))).collect();
+        let mut found = Found { t3: files.map(|_| t3.len()), keys, ..Default::default() };
         if cfg.t3 {
             all.extend(t3);
         }
@@ -451,6 +490,15 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             found.own.push(own.len());
             all.extend(own);
         }
+        // All at once: one that does not answer must not hold up the rest.
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = cfg.credits.iter().filter_map(|id| credits::find(id)).map(|s| (s, scope.spawn(move || credit(s)))).collect();
+            for (s, job) in asked {
+                let (plan, ok) = job.join().unwrap_or_default();
+                found.credits.push((s.id, ok));
+                all.extend(plan);
+            }
+        });
         all = usage::merge(all);
         // Claude and Codex first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
@@ -524,4 +572,19 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// `SMOOTH_GITHUB=name cargo test -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs gh, signed in"]
+    fn asks_github() {
+        let days = github_whole(&std::env::var("SMOOTH_GITHUB").unwrap()).unwrap();
+        println!("{} contributions, last week {:?}", days.iter().map(|d| d.2).sum::<u32>(), &days[days.len().saturating_sub(7)..]);
+        let (plan, ok) = credit(credits::find("copilot").unwrap());
+        println!("{plan:?}");
+        assert!(ok && github_whole("somebody-else").is_none());
+    }
 }

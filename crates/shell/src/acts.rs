@@ -368,6 +368,17 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::KeyFor(id) => {
+                self.st.drafts.insert(Field::Key, TextBox::default());
+                self.st.key_for = Some(id);
+                self.set_field(Some(Field::Key));
+                self.dirty |= topic::VIEW;
+            }
+            Act::KeyFound(id) => self.set(|c| c.ai.credits.push(id.into())),
+            Act::KeyForget(id) => {
+                smooth_platform::secrets::forget(id);
+                self.set(|c| c.ai.credits.retain(|x| x != id));
+            }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {
                     Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),
@@ -543,6 +554,29 @@ impl App {
                 }
                 clear(self);
                 self.set_field(None);
+                self.dirty |= topic::VIEW;
+            }
+            Field::Key => {
+                let Some(id) = self.st.key_for else { return };
+                if text.is_empty() {
+                    return;
+                }
+                let saved = match smooth_core::credits::key(&text) {
+                    Some(k) => smooth_platform::secrets::save(id, k).map_err(|e| e.message()),
+                    None => Err(tr("That does not look like a key").into()),
+                };
+                if let Err(e) = saved {
+                    self.say(tr("That did not work"), &e);
+                    return;
+                }
+                self.set_field(None);
+                self.forget_password();
+                self.set(|c| {
+                    if !c.ai.credits.iter().any(|x| x == id) {
+                        c.ai.credits.push(id.into())
+                    }
+                });
+                self.after(Tick::Limits, 0);
                 self.dirty |= topic::VIEW;
             }
             Field::Town => {

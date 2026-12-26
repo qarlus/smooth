@@ -9,6 +9,8 @@ those who use Smooth: what they will notice, in plain words.
 
 - GitHub activity counts commits in private repositories when the GitHub CLI is signed in as that user.
 - An island for T3 Code shows how many agents wait or work. A click lists the recent threads, another opens one.
+- What is left of API credits: OpenRouter, OpenCode Go, Z.ai, GitHub Copilot, DeepSeek, Kimi Code, Moonshot, Vercel AI Gateway, Synthetic, Poe,
+  Venice, Novita, DeepInfra, ElevenLabs, Firecrawl, Tavily and Stability AI. Connect them under Settings → AI limits.
 
 ## 0.5.0
 

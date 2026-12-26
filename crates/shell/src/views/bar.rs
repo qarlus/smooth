@@ -9,6 +9,7 @@ use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
+use smooth_core::usage::Window;
 use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
@@ -93,7 +94,7 @@ fn detail(st: &State, i: Island) -> String {
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
-            let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
+            let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, amount(&st.cfg.ai, &w))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
@@ -167,10 +168,15 @@ pub fn load_track(c: &Palette, v: f32) -> Color {
         c.track
     }
 }
+/// The number that stands for a limit: a share, or what is left in the purse.
+pub fn amount(ai: &Ai, w: &Window) -> String {
+    w.left.clone().unwrap_or_else(|| percent(ai.shown(w.used / 100.0)))
+}
 /// How far a limit is used, in words.
-pub fn limit(ai: &Ai, used: f32) -> String {
-    let p = percent(ai.shown(used / 100.0));
+pub fn limit(ai: &Ai, w: &Window) -> String {
+    let p = amount(ai, w);
     match ai.count {
+        _ if w.left.is_some() => tr("{} left").replace("{}", &p),
         Count::Left => tr("{} left").replace("{}", &p),
         Count::Used => p,
     }
@@ -394,7 +400,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(&p.name, 12.5, 400, c.dim);
                     f.gap(5.0);
                 }
-                f.sized(&percent(shown), "88%", 13.0, 600, c.text);
+                match &w.left {
+                    Some(l) => f.text(l, 13.0, 600, c.text),
+                    None => f.sized(&percent(shown), "88%", 13.0, 600, c.text),
+                }
             }
             if !any {
                 f.icon(g::BOLT, 14.0, c.dim);

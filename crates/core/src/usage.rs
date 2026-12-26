@@ -3,7 +3,7 @@ use crate::config::{Ai, Number, Seat};
 use crate::date::{Date, DAY};
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Window {
     /// What is limited, when it is not simply everything: a model, a feature.
     pub label: String,
@@ -12,6 +12,8 @@ pub struct Window {
     /// Unix seconds; 0 when nobody said.
     pub resets_at: i64,
     pub length: i64,
+    /// What is left in words, when that is an amount and not a share.
+    pub left: Option<String>,
 }
 
 /// One account somewhere.
@@ -49,7 +51,8 @@ pub fn turn(was: f32, is: f32) -> Option<Turn> {
 impl Window {
     /// The window as of `now`: after its reset nothing is used.
     pub fn current(&self, now: i64) -> Window {
-        let over = self.resets_at > 0 && now >= self.resets_at;
+        // Only the service knows how much there is after that.
+        let over = self.left.is_none() && self.resets_at > 0 && now >= self.resets_at;
         Window { used: if over { 0.0 } else { self.used }, ..self.clone() }
     }
     /// How much of its time has gone by, 0–1.
@@ -114,7 +117,7 @@ pub fn merge(all: Vec<Plan>) -> Vec<Plan> {
     out
 }
 
-fn num(v: &Value, keys: &[&str]) -> Option<f64> {
+pub(crate) fn num(v: &Value, keys: &[&str]) -> Option<f64> {
     keys.iter().find_map(|k| v.get(k)).and_then(|x| x.as_f64().or_else(|| x.as_str()?.parse().ok()))
 }
 /// Whole seconds, within reason: what is read may be anything.
@@ -152,7 +155,7 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     let limits = v.get("rate_limits")?;
     let win = |k: &str, length: i64| {
         let w = limits.get(k)?;
-        Some(Window { label: String::new(), used: num(w, &["used_percentage"])? as f32, resets_at: secs(num(w, &["resets_at"])?), length })
+        Some(Window { label: String::new(), used: num(w, &["used_percentage"])? as f32, resets_at: secs(num(w, &["resets_at"])?), length, left: None })
     };
     let windows: Vec<_> = [win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)].into_iter().flatten().collect();
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
@@ -168,7 +171,7 @@ pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
             let Some(w) = limits.get(k).filter(|w| w.is_object()) else { continue };
             let long = num(w, &["window_minutes"]).map(|m| length(Some(m))).unwrap_or(if k == "primary" { 5 * 3600 } else { 7 * DAY });
             let resets_at = num(w, &["resets_at", "resetsAt", "reset_at"]).map(secs).or_else(|| num(w, &["resets_in_seconds"]).map(|t| seen + secs(t)))?;
-            windows.push(Window { label: String::new(), used: num(w, &["used_percent", "usedPercent"])? as f32, resets_at, length: long });
+            windows.push(Window { label: String::new(), used: num(w, &["used_percent", "usedPercent"])? as f32, resets_at, length: long, left: None });
         }
         (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare: 0 })
     })
@@ -193,6 +196,7 @@ pub fn t3(json: &str) -> Option<Plan> {
                 used: num(w, &["usedPercent"])? as f32,
                 resets_at: w.get("resetsAt").and_then(moment).unwrap_or(0),
                 length: length(num(w, &["windowDurationMins"])),
+                left: None,
             })
         })
         .collect();
@@ -240,6 +244,7 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
                 used: (num(w, &["used"])? / of * 100.0).clamp(0.0, 100.0) as f32,
                 resets_at: w.get("resets_at").and_then(moment).unwrap_or(0),
                 length: length(num(w, &["minutes"])),
+                left: None,
             })
         };
         let windows: Vec<_> = v.get("windows")?.as_array()?.iter().filter_map(one).collect();
@@ -253,7 +258,7 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
 mod tests {
     use super::*;
     fn win(used: f32, resets_at: i64, length: i64) -> Window {
-        Window { label: String::new(), used, resets_at, length }
+        Window { used, resets_at, length, ..Default::default() }
     }
     #[test]
     fn reads_claude() {

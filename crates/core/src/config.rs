@@ -295,6 +295,8 @@ pub struct Ai {
     pub codex: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
+    /// Services to ask how much is left, see `credits`. Their keys are kept by Windows, never here.
+    pub credits: Vec<String>,
     pub number: Number,
     pub count: Count,
     pub detail: Detail,
@@ -393,7 +395,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, codex: true, sources: vec![], credits: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {

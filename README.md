@@ -49,7 +49,7 @@ its file is, or uninstalls it.
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
 **AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,
-quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
+quiet until little is left. API credits of OpenRouter, DeepSeek, Vercel, ElevenLabs and a dozen more can stand beside them. A click shows how much of every limit is left, when it starts over, and whether it will last at
 this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
 (every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
 
@@ -148,12 +148,13 @@ else talks to the network only once you switch it on:
 | New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name. If the GitHub CLI is signed in as that user, it is asked for your commits in private repositories too; *Settings → Weather and accounts* has a switch |
+| API credits | the key you add or connect, to the service it belongs to |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
 a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
-status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. The pictures of
+status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. Keys for API credits are kept in the Credential Manager of Windows. The pictures of
 people in notifications come from the list of notifications Windows keeps.
 
 ## Limits from anywhere

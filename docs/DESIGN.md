@@ -200,6 +200,9 @@ The parser accepts any bytes without panicking.
 
 ## Limits and faces
 
+API credits (`core/credits.rs`) are asked for with a key, at most every five minutes; a key is in the Credential Manager, and one found in
+another program is read there each time and used only after a click.
+
 Plan limits are read, never asked for. `core/usage.rs` turns each source into the same accounts: the files T3 Code refreshes in
 `~/.t3/caches` (only the limits; the rest of those files is left alone), the sessions Codex writes down, what Claude Code hands to its status
 line, and files or addresses in a format of our own. The same account from two sources is one account, with the newer numbers. An

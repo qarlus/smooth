@@ -109,11 +109,20 @@ pub enum Field {
     Calendar,
     /// A file or address with limits.
     Limits,
+    /// The key of a service, see `State::key_for`.
+    Key,
     Name,
     Font,
     Filter,
     /// The search in what was copied.
     Clips,
+}
+
+impl Field {
+    /// Neither shown nor copied nor read out.
+    pub fn secret(self) -> bool {
+        matches!(self, Field::WifiPassword | Field::Key)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +223,11 @@ pub enum Act {
     Set(Change),
     Autostart(bool),
     ClaudeSetup,
+    /// Ask for the key of a service.
+    KeyFor(&'static str),
+    /// Use the key that is on this computer already.
+    KeyFound(&'static str),
+    KeyForget(&'static str),
     /// Ask for a new version now.
     LookForUpdate,
     Update,
@@ -397,6 +411,8 @@ pub struct State {
     pub github: Vec<(Date, u8, u32)>,
     /// Private repositories are counted in it.
     pub github_private: bool,
+    /// The service whose key is being typed.
+    pub key_for: Option<&'static str>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
@@ -483,6 +499,7 @@ impl State {
             found: Default::default(),
             github: vec![],
             github_private: false,
+            key_for: None,
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
